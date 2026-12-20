@@ -1,1 +1,0 @@
-Starter scaffold only. Integrations are TODO stubs. Not production-ready. Follow CLAUDE_HANDOFF.md; start with text-only Ollama.
