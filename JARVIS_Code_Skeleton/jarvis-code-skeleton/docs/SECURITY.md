@@ -1,0 +1,11 @@
+# Security checklist
+- [ ] Loopback-only backend, validated WebSocket origin, local UI authentication.
+- [ ] Unknown tools denied; model cannot choose permission tiers.
+- [ ] Strict schema validation for every tool argument.
+- [ ] File access restricted to configured roots; traversal and symlinks tested.
+- [ ] No arbitrary shell execution.
+- [ ] Approval is expiring, one-shot, session-bound, and tied to exact validated arguments.
+- [ ] Destructive actions require visible UI approval.
+- [ ] Tool timeouts and cancellation.
+- [ ] Sanitized audit log; no secrets, raw audio, or full document contents.
+- [ ] Least-privilege OS integrations.
