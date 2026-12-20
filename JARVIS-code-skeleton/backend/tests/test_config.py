@@ -40,3 +40,37 @@ def test_cors_origin_list_trims_and_skips_blanks():
 def test_relative_file_root_is_refused():
     with pytest.raises(ValueError, match="not absolute"):
         Settings(_env_file=None, allowed_file_roots="docs").file_roots()
+
+
+@pytest.mark.parametrize(
+    "url", ["http://127.0.0.1:11434", "http://localhost:11434", "http://[::1]:11434"]
+)
+def test_loopback_ollama_urls_are_accepted(url):
+    assert Settings(_env_file=None, ollama_base_url=url).ollama_base_url == url
+
+
+@pytest.mark.parametrize("url", ["http://192.168.1.20:11434", "https://ollama.example.com"])
+def test_remote_ollama_is_refused_unless_explicitly_allowed(url):
+    with pytest.raises(ValueError, match="non-local host"):
+        Settings(_env_file=None, ollama_base_url=url)
+    assert Settings(_env_file=None, ollama_base_url=url, ollama_allow_remote=True)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("false", False), ("TRUE", True), (" default ", None), ("low", "low")],
+)
+def test_think_value_mapping(raw, expected):
+    assert Settings(_env_file=None, ollama_think=raw).think_value() == expected
+
+
+def test_empty_think_setting_is_refused():
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, ollama_think="  ")
+
+
+def test_context_limits_have_sane_minimums():
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, context_max_chars=10)
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, ollama_num_ctx=100)

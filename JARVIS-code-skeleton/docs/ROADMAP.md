@@ -1,6 +1,6 @@
 # Milestones
-M0: Confirm environment, install dependencies, run skeleton tests.
-M1: Ollama health/model check, text chat, bounded context, tests with mocked model.
+M0 (done): Confirm environment, install dependencies, run skeleton tests; reproducible pins.
+M1 (current): Ollama health/model check, streaming text chat, cancel, bounded context, tests with mocked model.
 M2: React connection, chat UI, WebSocket state events and reconnect.
 M3: Tool registry, strict schemas, central executor, approval lifecycle, audit persistence.
 M4: Safe Windows tools: system metrics, allowlisted app launcher, read-only file search/preview.

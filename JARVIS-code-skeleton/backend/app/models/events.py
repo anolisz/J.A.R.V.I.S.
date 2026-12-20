@@ -36,9 +36,11 @@ class BackendEvent(BaseModel):
 
 class ChatRequest(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
-    conversation_id: str | None = None
+    # Client-chosen ids are restricted so they cannot be used to bloat memory or logs.
+    conversation_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class ChatResponse(BaseModel):
     conversation_id: str
     message: str
+    cancelled: bool = False

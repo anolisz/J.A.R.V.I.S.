@@ -1,10 +1,12 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes import router
 from app.api.websocket import websocket_endpoint
+from app.brain.errors import ChatError
 from app.config import Settings, get_settings
 from app.services.container import ServiceContainer
 
@@ -29,6 +31,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["GET", "POST"],
         allow_headers=["Content-Type", "Authorization"],
     )
+
+    @app.exception_handler(ChatError)
+    async def chat_error_handler(request: Request, exc: ChatError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": exc.code, "message": exc.message}},
+        )
+
     app.include_router(router, prefix="/api")
     app.websocket("/ws")(websocket_endpoint)
     return app

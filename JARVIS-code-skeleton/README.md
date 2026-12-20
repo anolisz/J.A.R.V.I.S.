@@ -2,11 +2,11 @@
 
 A modular starter repository for a local-first, Hungarian-speaking desktop assistant. It is a
 scaffold, not a finished assistant: search for `TODO(JARVIS)`. Work is split into milestones
-(see [docs/ROADMAP.md](docs/ROADMAP.md)); **current state: M0 (reproducible baseline)**.
+(see [docs/ROADMAP.md](docs/ROADMAP.md)); **current state: M1 (text chat with Ollama)**.
 
 ## Stack
 - Python 3.11+ (tested on 3.12), FastAPI, asyncio, Pydantic, SQLite
-- Ollama local LLM adapter (text chat is implemented in M1)
+- Ollama local LLM adapter (streaming text chat, implemented in M1)
 - Faster-Whisper STT, Silero VAD, pluggable wake-word adapter, Piper TTS (M5, not started)
 - Tauri 2 + React + TypeScript; HTTP commands and WebSocket events
 
@@ -18,7 +18,8 @@ scaffold, not a finished assistant: search for `TODO(JARVIS)`. Work is split int
 | Ollama | LLM (from M1) | `ollama --version` |
 | Rust + MSVC build tools + WebView2 | Tauri desktop shell (from M2) | `rustc --version` |
 
-## Backend: install, test, run (PowerShell)
+## Backend: install, test, run
+Run from the repo root. **PowerShell:**
 ```powershell
 cd backend
 python -m venv .venv
@@ -30,11 +31,41 @@ ruff check .                 # expect: All checks passed!
 ruff format --check .        # expect: files already formatted
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
-Run these from the `backend` folder: `.env` and `./data/` are resolved relative to it.
-Health check: http://127.0.0.1:8000/api/health returns `{"status":"ok","llm":"available"}` when
-Ollama is running, `"unavailable"` otherwise. `scripts\dev-backend.ps1` does the setup and run steps.
+**Git Bash** differs only in two lines: activate with `source .venv/Scripts/activate` and copy
+with `cp .env.example .env`. Always run these from `backend/`: `.env` and `./data/` are resolved
+relative to it. If `Activate.ps1` is blocked: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+`scripts\dev-backend.ps1` does the setup and run steps in PowerShell.
 
-If `Activate.ps1` is blocked, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+## Chat with the local model (M1)
+1. Install and start Ollama, then pull a model: `ollama pull qwen3:8b` (or the one you chose).
+2. Check the backend sees it: open http://127.0.0.1:8000/api/health. Expected for a working setup:
+   `{"status":"ok","llm":"available","model":{"name":"qwen3:8b","installed":true}}`.
+   `llm` is `model_missing` (with the exact `ollama pull` command in `detail`) when Ollama runs
+   but the model is not downloaded, and `unavailable` when Ollama cannot be reached.
+3. Chat from the interactive API page http://127.0.0.1:8000/docs (`POST /api/chat`), or:
+   ```bash
+   curl -s http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" \
+        -d '{"text":"Szia! Ki vagy te?"}'
+   ```
+   The reply has `message` and a `conversation_id`; send that id back to continue the conversation.
+   The answer is streamed to WebSocket clients as `assistant_delta` events while it is generated.
+4. `POST /api/cancel` stops running answers (`{"cancelled":true,"turns":1}`). A cancelled or failed
+   turn is removed from the history.
+5. Terminal chat without the server: `python -m app.cli` (commands `/reset`, `/health`, `/exit`).
+
+Errors are JSON `{"error":{"code":...,"message":...}}`: `422` bad request, `413`
+`message_too_long`, `409` `conversation_busy` (one answer at a time per conversation),
+`503` `llm_unavailable` / `model_not_installed`, `504` `llm_timeout`, `502` `llm_bad_response`.
+
+### Choosing a model for 6 GB of GPU memory
+Do not guess, measure. With Ollama running and models pulled:
+```bash
+python -m app.bench --models qwen3:4b qwen3:8b --runs 2
+```
+It prints time to first token, total time, tokens per second and the share of the model that sits in
+GPU memory (anything under 100% spills into slower system RAM), and saves every answer to
+`data/bench-<timestamp>.md` so you can rate the Hungarian quality by hand. Put the winner in
+`JARVIS_OLLAMA_MODEL`. Note: the first request after start loads the model and can take a while.
 
 ## Frontend: install, build, run
 ```powershell
@@ -55,7 +86,14 @@ npm run dev                  # http://127.0.0.1:1420
 | `JARVIS_PORT` | `8000` | Intended port (informational, as above) |
 | `JARVIS_CORS_ORIGINS` | `http://localhost:1420,http://127.0.0.1:1420,tauri://localhost` | Comma-separated browser origins allowed to call the HTTP API. `*` is refused. |
 | `JARVIS_OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama server |
-| `JARVIS_OLLAMA_MODEL` | `qwen3:8b` | Default model; to be benchmarked on 6 GB VRAM in M1 |
+| `JARVIS_OLLAMA_ALLOW_REMOTE` | `false` | The backend refuses a non-loopback Ollama URL unless this is `true`, so prompts cannot leave the computer by accident. |
+| `JARVIS_OLLAMA_MODEL` | `qwen3:8b` | Model used for chat; choose it with `python -m app.bench` |
+| `JARVIS_OLLAMA_THINK` | `false` | `true`, `false`, `default` (model decides) or a model level such as `low`. `false` gives the fastest answers; reasoning text is never shown. |
+| `JARVIS_OLLAMA_NUM_CTX` | `4096` | Context window in tokens (minimum 512). More context needs more GPU memory. |
+| `JARVIS_OLLAMA_KEEP_ALIVE` | `10m` | How long Ollama keeps the model loaded after the last request |
+| `JARVIS_OLLAMA_TIMEOUT_SECONDS` | `120` | Longest silence from Ollama before a request fails (minimum 5) |
+| `JARVIS_CONTEXT_MAX_MESSAGES` | `20` | Messages remembered per conversation (minimum 2) |
+| `JARVIS_CONTEXT_MAX_CHARS` | `6000` | Characters of history sent to the model, and the longest message accepted (minimum 500) |
 | `JARVIS_DATABASE_PATH` | `./data/jarvis.sqlite3` | SQLite file (git-ignored) |
 | `JARVIS_ALLOWED_FILE_ROOTS` | empty | Semicolon-separated **absolute** folders file tools may read. Empty means no file access. |
 | `JARVIS_APPROVAL_TIMEOUT_SECONDS` | `30` | Approval expiry (used from M3) |
@@ -79,6 +117,7 @@ npm install <package>@<version> --save-exact; npm run build
 - No arbitrary shell execution tool; unknown tools must be denied.
 - All tools go through the central executor; file tools are restricted to allowlisted roots.
 - Model output and transcripts are untrusted; destructive actions need visible, session-bound approval.
+- Conversation text is never written to logs (only lengths and token counts). The assistant has no tools yet and says so.
 - Backend binds to loopback only. The approval broker fails closed until its UI flow exists.
 - **Known gaps** (tracked as strict `xfail` tests, fixed in M3): the executor does not yet fail
   closed on unknown policy values or audit outages, tool arguments do not yet reject extra fields,
