@@ -1,5 +1,3 @@
-from app.models.tools import PermissionLevel
-
 class PolicyEngine:
     def evaluate(self, tool):
         # Trusted application policy only; never model-controlled.

@@ -1,5 +1,7 @@
-import httpx
 from typing import Any
+
+import httpx
+
 
 class OllamaClient:
     def __init__(self, base_url: str, model: str):

@@ -14,3 +14,5 @@ frontend/src-tauri/target/
 .vscode/
 .idea/
 .DS_Store
+backend/data/
+*.log

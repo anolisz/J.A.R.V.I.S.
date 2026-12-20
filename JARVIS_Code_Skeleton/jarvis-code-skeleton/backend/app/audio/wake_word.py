@@ -4,5 +4,6 @@ class WakeWordDetector:
     def load(self):
         # TODO(JARVIS): openWakeWord/custom model integration.
         raise NotImplementedError
+
     def process(self, frame: bytes) -> bool:
         raise NotImplementedError

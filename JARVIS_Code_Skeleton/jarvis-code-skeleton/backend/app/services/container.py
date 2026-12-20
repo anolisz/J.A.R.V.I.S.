@@ -1,16 +1,17 @@
 from app.api.event_bus import EventBus
-from app.brain.llm_client import OllamaClient
 from app.brain.context_manager import ContextManager
+from app.brain.llm_client import OllamaClient
 from app.brain.orchestrator import Orchestrator
 from app.memory.database import Database
 from app.security.approval_broker import ApprovalBroker
 from app.security.audit import AuditLogger
 from app.security.policy_engine import PolicyEngine
-from app.tools.registry import ToolRegistry
-from app.tools.executor import ToolExecutor
-from app.tools.system_tools import register_system_tools
 from app.tools.application_tools import register_application_tools
+from app.tools.executor import ToolExecutor
 from app.tools.file_tools import register_file_tools
+from app.tools.registry import ToolRegistry
+from app.tools.system_tools import register_system_tools
+
 
 class ServiceContainer:
     def __init__(self, settings):
