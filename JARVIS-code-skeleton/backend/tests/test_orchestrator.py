@@ -159,3 +159,19 @@ async def test_conversation_is_usable_after_a_failed_turn():
         await orch.chat(ChatRequest(text="egy", conversation_id="c"))
     orch.llm.script = ["rendben"]
     assert (await orch.chat(ChatRequest(text="kettő", conversation_id="c"))).message == "rendben"
+
+
+async def test_reasoning_that_leaks_into_the_answer_is_removed_from_reply_and_history():
+    orch, llm, contexts, _ = make("<think>a felhasználó köszön</think>", "\n\nSzia", "!")
+    response = await orch.chat(ChatRequest(text="Helló", conversation_id="c"))
+    assert response.message == "Szia!"
+    assert contexts.items["c"].messages[-1] == {"role": "assistant", "content": "Szia!"}
+    await orch.chat(ChatRequest(text="még", conversation_id="c"))
+    assert all("think" not in m["content"] for m in llm.calls[1])
+
+
+async def test_answer_that_is_only_reasoning_counts_as_empty():
+    orch, _, contexts, _ = make("<think>csak gondolkodás</think>")
+    with pytest.raises(LLMResponseError, match="empty"):
+        await orch.chat(ChatRequest(text="Helló", conversation_id="c"))
+    assert contexts.items["c"].messages == []

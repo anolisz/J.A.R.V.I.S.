@@ -13,6 +13,7 @@ from app.brain.errors import (
 )
 from app.brain.llm_client import ChatStats, LLMBackend, Message
 from app.brain.prompts import build_system_prompt
+from app.brain.reasoning import strip_reasoning
 from app.models.events import (
     AssistantState,
     BackendEvent,
@@ -87,7 +88,13 @@ class Orchestrator:
                 return ChatResponse(
                     conversation_id=cid, message="".join(turn.parts), cancelled=True
                 )
-            answer = "".join(turn.parts).strip()
+            answer, leaked = strip_reasoning("".join(turn.parts))
+            if leaked:
+                logger.warning(
+                    "model wrote its reasoning into the answer; it was removed from the reply and "
+                    "history. Use a non-thinking model or set JARVIS_OLLAMA_THINK=default."
+                )
+            answer = answer.strip()
             if not answer:
                 raise LLMResponseError("The model returned an empty answer.")
             self.contexts.append(conversation, "assistant", answer)

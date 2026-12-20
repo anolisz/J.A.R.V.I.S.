@@ -89,6 +89,24 @@ def test_report_formatting():
     ok = ModelResult("m:1b", [RunResult("p", "válasz", 0.5, 2.0, 30.0)], gpu_percent=100)
     bad = ModelResult("x", error="not installed")
     summary = format_summary([ok, bad])
-    assert "| m:1b | 1 | 0.50 | 0.50 | 2.00 | 30.00 | 100% |" in summary
+    assert "| m:1b | 1 | 0.50 | 0.50 | 2.00 | 30.00 | 100% | no |" in summary
     assert "not installed" in summary
     assert "válasz" in format_report([ok], "num_ctx=4096") and median([]) is None
+
+
+class _ThinkingBenchClient(_BenchClient):
+    async def chat_stream(self, messages):
+        yield ChatChunk(text="Okay, the user greets me. ")
+        yield ChatChunk(text="</think>")
+        yield ChatChunk(text="Szia!")
+        yield ChatChunk(done=True, stats=ChatStats(completion_tokens=20, eval_ms=1000))
+
+
+async def test_benchmark_flags_leaked_reasoning_and_times_the_real_answer():
+    result = await benchmark_model(_ThinkingBenchClient(["m:1b"]), ["p"], runs=1)
+    run = result.runs[0]
+    assert run.reasoning_leaked is True
+    assert run.first_answer_s <= run.total_s
+    assert "YES 1/1" in format_summary([result])
+    report = format_report([result], "x")
+    assert "Reasoning leaked" in report and "Okay, the user greets me" not in report

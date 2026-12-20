@@ -1,0 +1,301 @@
+diff --git a/README.md b/README.md
+index 844d999..d6d6c7a 100644
+--- a/README.md
++++ b/README.md
+@@ -67,6 +67,16 @@ GPU memory (anything under 100% spills into slower system RAM), and saves every
+ `data/bench-<timestamp>.md` so you can rate the Hungarian quality by hand. Put the winner in
+ `JARVIS_OLLAMA_MODEL`. Note: the first request after start loads the model and can take a while.
+ 
++**Thinking models.** Some models reason before they answer. That is slow (tens of seconds) and the
++reasoning must never be shown or spoken. The benchmark measures the time until the *real* answer
++starts and has a `reasoning leaked` column: anything other than `no` means the model writes its
++reasoning into the answer even with `JARVIS_OLLAMA_THINK=false` (typically a thinking-only edition
++such as Qwen3-4B-Thinking-2507). The backend removes leaked reasoning from the reply and the
++history and logs a warning, but the model still spends the time, so prefer a non-thinking edition
++(for Qwen3-4B look for an `instruct` tag at https://ollama.com/library/qwen3/tags) or a hybrid
++model like `qwen3:8b` with `JARVIS_OLLAMA_THINK=false`. Streamed `assistant_delta` events may still
++contain the reasoning of such a model; only the final `assistant_message` is clean.
++
+ ## Frontend: install, build, run
+ ```powershell
+ cd frontend
+@@ -88,7 +98,7 @@ npm run dev                  # http://127.0.0.1:1420
+ | `JARVIS_OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama server |
+ | `JARVIS_OLLAMA_ALLOW_REMOTE` | `false` | The backend refuses a non-loopback Ollama URL unless this is `true`, so prompts cannot leave the computer by accident. |
+ | `JARVIS_OLLAMA_MODEL` | `qwen3:8b` | Model used for chat; choose it with `python -m app.bench` |
+-| `JARVIS_OLLAMA_THINK` | `false` | `true`, `false`, `default` (model decides) or a model level such as `low`. `false` gives the fastest answers; reasoning text is never shown. |
++| `JARVIS_OLLAMA_THINK` | `false` | `true`, `false`, `default` (model decides) or a model level such as `low`. `false` gives the fastest answers on hybrid models; thinking-only models ignore it (see Thinking models). |
+ | `JARVIS_OLLAMA_NUM_CTX` | `4096` | Context window in tokens (minimum 512). More context needs more GPU memory. |
+ | `JARVIS_OLLAMA_KEEP_ALIVE` | `10m` | How long Ollama keeps the model loaded after the last request |
+ | `JARVIS_OLLAMA_TIMEOUT_SECONDS` | `120` | Longest silence from Ollama before a request fails (minimum 5) |
+diff --git a/backend/app/bench.py b/backend/app/bench.py
+index 313256c..608e092 100644
+--- a/backend/app/bench.py
++++ b/backend/app/bench.py
+@@ -4,8 +4,9 @@
+ 
+ Run from the backend folder with Ollama running. A report with every answer (for you to rate
+ the Hungarian quality by hand) is written to data/bench-<timestamp>.md.
+-Measured per model: time to first token, total time, generation speed, and how much of the model
+-sits in GPU memory (size_vram / size from /api/ps).
++Measured per model: time until the real answer starts (reasoning text does not count), total
++time, generation speed, whether reasoning leaked into the answer, and how much of the model sits
++in GPU memory (size_vram / size from /api/ps).
+ """
+ 
+ import argparse
+@@ -18,6 +19,7 @@ from datetime import datetime
+ from pathlib import Path
+ 
+ from app.brain.llm_client import OllamaClient, canonical_model_name
++from app.brain.reasoning import strip_reasoning
+ from app.config import get_settings
+ 
+ PROMPTS: list[str] = [
+@@ -35,10 +37,11 @@ PROMPTS: list[str] = [
+ @dataclass
+ class RunResult:
+     prompt: str
+-    answer: str
+-    first_token_s: float
++    answer: str  # raw model text, including any leaked reasoning (so you can see it)
++    first_answer_s: float  # time until the real answer starts; reasoning does not count
+     total_s: float
+     tokens_per_s: float | None
++    reasoning_leaked: bool = False
+ 
+ 
+ @dataclass
+@@ -55,21 +58,27 @@ def median(values: list[float]) -> float | None:
+ 
+ def format_summary(results: list[ModelResult]) -> str:
+     header = (
+-        "| model | runs | median first token (s) | worst first token (s) "
+-        "| median total (s) | median tokens/s | GPU share |"
++        "| model | runs | median first answer (s) | worst first answer (s) "
++        "| median total (s) | median tokens/s | GPU share | reasoning leaked |"
+     )
+-    lines = [header, "|---|---|---|---|---|---|---|"]
++    lines = [header, "|---|---|---|---|---|---|---|---|"]
++
++    def fmt(value: float | None) -> str:
++        return f"{value:.2f}" if value is not None else "?"
++
+     for r in results:
+         if r.error:
+-            lines.append(f"| {r.model} | - | {r.error} | | | | |")
++            lines.append(f"| {r.model} | - | {r.error} | | | | | |")
+             continue
+-        first = [x.first_token_s for x in r.runs]
++        first = [x.first_answer_s for x in r.runs]
+         speeds = [x.tokens_per_s for x in r.runs if x.tokens_per_s is not None]
+         gpu = f"{r.gpu_percent:.0f}%" if r.gpu_percent is not None else "?"
+-        fmt = lambda v: f"{v:.2f}" if v is not None else "?"  # noqa: E731
++        leaked = sum(x.reasoning_leaked for x in r.runs)
++        leak_text = f"YES {leaked}/{len(r.runs)}" if leaked else "no"
+         lines.append(
+             f"| {r.model} | {len(r.runs)} | {fmt(median(first))} | {fmt(max(first, default=None))} "
+-            f"| {fmt(median([x.total_s for x in r.runs]))} | {fmt(median(speeds))} | {gpu} |"
++            f"| {fmt(median([x.total_s for x in r.runs]))} | {fmt(median(speeds))} | {gpu} "
++            f"| {leak_text} |"
+         )
+     return "\n".join(lines)
+ 
+@@ -82,7 +91,10 @@ def format_report(results: list[ModelResult], settings_line: str) -> str:
+     for r in results:
+         parts += [f"## {r.model}", ""]
+         for run in r.runs:
+-            parts += [f"**Prompt:** {run.prompt}", "", run.answer.strip(), "", "Rating: _/5", ""]
++            parts += [f"**Prompt:** {run.prompt}", ""]
++            if run.reasoning_leaked:
++                parts += ["_Reasoning leaked into the answer; clean answer below._", ""]
++            parts += [strip_reasoning(run.answer)[0] or run.answer.strip(), "", "Rating: _/5", ""]
+     return "\n".join(parts)
+ 
+ 
+@@ -92,23 +104,31 @@ async def benchmark_model(client: OllamaClient, prompts: list[str], runs: int) -
+     if canonical_model_name(client.model) not in installed:
+         result.error = f"not installed (ollama pull {client.model})"
+         return result
+-    # Warm-up: loads the model into memory so load time does not pollute first-token numbers.
++    # Warm-up: loads the model into memory so load time does not pollute first-answer numbers.
+     await client.chat([{"role": "user", "content": "Szia"}])
+     for _ in range(runs):
+         for prompt in prompts:
+             started = time.perf_counter()
+-            first: float | None = None
++            first_text: float | None = None
++            answer_starts: float | None = None
+             parts: list[str] = []
+             speed: float | None = None
+             async for chunk in client.chat_stream([{"role": "user", "content": prompt}]):
+-                if chunk.text and first is None:
+-                    first = time.perf_counter() - started
+-                parts.append(chunk.text)
++                now = time.perf_counter() - started
++                if chunk.text:
++                    parts.append(chunk.text)
++                    if first_text is None:
++                        first_text = now
++                    if answer_starts is None and "</think>" in "".join(parts):
++                        answer_starts = now  # reasoning just ended
+                 stats = chunk.stats
+                 if stats and stats.completion_tokens and stats.eval_ms:
+                     speed = stats.completion_tokens / (stats.eval_ms / 1000)
+             total = time.perf_counter() - started
+-            result.runs.append(RunResult(prompt, "".join(parts), first or total, total, speed))
++            raw = "".join(parts)
++            leaked = strip_reasoning(raw)[1]
++            first_answer = (answer_starts or total) if leaked else (first_text or total)
++            result.runs.append(RunResult(prompt, raw, first_answer, total, speed, leaked))
+     for running in await client.running_models():
+         if canonical_model_name(str(running.get("model", ""))) == canonical_model_name(
+             client.model
+@@ -126,8 +146,7 @@ async def main(argv: list[str]) -> int:
+     parser.add_argument("--models", nargs="+", required=True)
+     parser.add_argument("--runs", type=int, default=2)
+     args = parser.parse_args(argv)
+-    for stream in (sys.stdout,):
+-        stream.reconfigure(encoding="utf-8", errors="replace")
++    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+ 
+     settings = get_settings()
+     results: list[ModelResult] = []
+diff --git a/backend/app/brain/orchestrator.py b/backend/app/brain/orchestrator.py
+index ed1fd89..efd227f 100644
+--- a/backend/app/brain/orchestrator.py
++++ b/backend/app/brain/orchestrator.py
+@@ -13,6 +13,7 @@ from app.brain.errors import (
+ )
+ from app.brain.llm_client import ChatStats, LLMBackend, Message
+ from app.brain.prompts import build_system_prompt
++from app.brain.reasoning import strip_reasoning
+ from app.models.events import (
+     AssistantState,
+     BackendEvent,
+@@ -87,7 +88,13 @@ class Orchestrator:
+                 return ChatResponse(
+                     conversation_id=cid, message="".join(turn.parts), cancelled=True
+                 )
+-            answer = "".join(turn.parts).strip()
++            answer, leaked = strip_reasoning("".join(turn.parts))
++            if leaked:
++                logger.warning(
++                    "model wrote its reasoning into the answer; it was removed from the reply and "
++                    "history. Use a non-thinking model or set JARVIS_OLLAMA_THINK=default."
++                )
++            answer = answer.strip()
+             if not answer:
+                 raise LLMResponseError("The model returned an empty answer.")
+             self.contexts.append(conversation, "assistant", answer)
+diff --git a/backend/app/brain/reasoning.py b/backend/app/brain/reasoning.py
+new file mode 100644
+index 0000000..1d7237c
+--- /dev/null
++++ b/backend/app/brain/reasoning.py
+@@ -0,0 +1,21 @@
++import re
++
++_COMPLETE_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
++
++
++def strip_reasoning(text: str) -> tuple[str, bool]:
++    """Remove chain-of-thought a model wrote into its answer. Returns (clean text, found).
++
++    Ollama normally moves reasoning into a separate `thinking` field, but thinking-only models
++    run with `think: false` leak it into the content. Three shapes are handled:
++    a complete <think>...</think> block, a lone </think> (the opening tag was part of the
++    prompt, as in Qwen3-Thinking-2507), and an unterminated <think> (cut off mid-thought).
++    """
++    if "<think>" not in text and "</think>" not in text:
++        return text, False
++    cleaned = _COMPLETE_BLOCK.sub("", text)
++    if "</think>" in cleaned:
++        cleaned = cleaned.rsplit("</think>", 1)[1]
++    if "<think>" in cleaned:
++        cleaned = cleaned.split("<think>", 1)[0]
++    return cleaned.strip(), True
+diff --git a/backend/tests/test_cli_and_bench.py b/backend/tests/test_cli_and_bench.py
+index fd42bc8..2cc9da4 100644
+--- a/backend/tests/test_cli_and_bench.py
++++ b/backend/tests/test_cli_and_bench.py
+@@ -89,6 +89,24 @@ def test_report_formatting():
+     ok = ModelResult("m:1b", [RunResult("p", "válasz", 0.5, 2.0, 30.0)], gpu_percent=100)
+     bad = ModelResult("x", error="not installed")
+     summary = format_summary([ok, bad])
+-    assert "| m:1b | 1 | 0.50 | 0.50 | 2.00 | 30.00 | 100% |" in summary
++    assert "| m:1b | 1 | 0.50 | 0.50 | 2.00 | 30.00 | 100% | no |" in summary
+     assert "not installed" in summary
+     assert "válasz" in format_report([ok], "num_ctx=4096") and median([]) is None
++
++
++class _ThinkingBenchClient(_BenchClient):
++    async def chat_stream(self, messages):
++        yield ChatChunk(text="Okay, the user greets me. ")
++        yield ChatChunk(text="</think>")
++        yield ChatChunk(text="Szia!")
++        yield ChatChunk(done=True, stats=ChatStats(completion_tokens=20, eval_ms=1000))
++
++
++async def test_benchmark_flags_leaked_reasoning_and_times_the_real_answer():
++    result = await benchmark_model(_ThinkingBenchClient(["m:1b"]), ["p"], runs=1)
++    run = result.runs[0]
++    assert run.reasoning_leaked is True
++    assert run.first_answer_s <= run.total_s
++    assert "YES 1/1" in format_summary([result])
++    report = format_report([result], "x")
++    assert "Reasoning leaked" in report and "Okay, the user greets me" not in report
+diff --git a/backend/tests/test_orchestrator.py b/backend/tests/test_orchestrator.py
+index f44c976..eab11a7 100644
+--- a/backend/tests/test_orchestrator.py
++++ b/backend/tests/test_orchestrator.py
+@@ -159,3 +159,19 @@ async def test_conversation_is_usable_after_a_failed_turn():
+         await orch.chat(ChatRequest(text="egy", conversation_id="c"))
+     orch.llm.script = ["rendben"]
+     assert (await orch.chat(ChatRequest(text="kettő", conversation_id="c"))).message == "rendben"
++
++
++async def test_reasoning_that_leaks_into_the_answer_is_removed_from_reply_and_history():
++    orch, llm, contexts, _ = make("<think>a felhasználó köszön</think>", "\n\nSzia", "!")
++    response = await orch.chat(ChatRequest(text="Helló", conversation_id="c"))
++    assert response.message == "Szia!"
++    assert contexts.items["c"].messages[-1] == {"role": "assistant", "content": "Szia!"}
++    await orch.chat(ChatRequest(text="még", conversation_id="c"))
++    assert all("think" not in m["content"] for m in llm.calls[1])
++
++
++async def test_answer_that_is_only_reasoning_counts_as_empty():
++    orch, _, contexts, _ = make("<think>csak gondolkodás</think>")
++    with pytest.raises(LLMResponseError, match="empty"):
++        await orch.chat(ChatRequest(text="Helló", conversation_id="c"))
++    assert contexts.items["c"].messages == []
+diff --git a/backend/tests/test_reasoning.py b/backend/tests/test_reasoning.py
+new file mode 100644
+index 0000000..a9eb907
+--- /dev/null
++++ b/backend/tests/test_reasoning.py
+@@ -0,0 +1,24 @@
++import pytest
++
++from app.brain.reasoning import strip_reasoning
++
++
++@pytest.mark.parametrize(
++    ("raw", "expected", "found"),
++    [
++        ("Szia, hogy vagy?", "Szia, hogy vagy?", False),
++        ("<think>a user köszön</think>\n\nSzia!", "Szia!", True),
++        (
++            "A user köszön, válaszolok.\n</think>\n\nSzia!",
++            "Szia!",
++            True,
++        ),  # opening tag was in prompt
++        ("Szia! <think>hm</think> Hogy vagy?", "Szia!  Hogy vagy?", True),
++        ("<think>a</think>egy<think>b</think> kettő", "egy kettő", True),
++        ("Szia!<think>félbeszakadt gondolat", "Szia!", True),
++        ("<think>csak gondolkodás</think>", "", True),
++        ("x</think>y</think>Válasz", "Válasz", True),
++    ],
++)
++def test_strip_reasoning(raw, expected, found):
++    assert strip_reasoning(raw) == (expected, found)

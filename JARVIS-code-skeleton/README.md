@@ -67,6 +67,16 @@ GPU memory (anything under 100% spills into slower system RAM), and saves every 
 `data/bench-<timestamp>.md` so you can rate the Hungarian quality by hand. Put the winner in
 `JARVIS_OLLAMA_MODEL`. Note: the first request after start loads the model and can take a while.
 
+**Thinking models.** Some models reason before they answer. That is slow (tens of seconds) and the
+reasoning must never be shown or spoken. The benchmark measures the time until the *real* answer
+starts and has a `reasoning leaked` column: anything other than `no` means the model writes its
+reasoning into the answer even with `JARVIS_OLLAMA_THINK=false` (typically a thinking-only edition
+such as Qwen3-4B-Thinking-2507). The backend removes leaked reasoning from the reply and the
+history and logs a warning, but the model still spends the time, so prefer a non-thinking edition
+(for Qwen3-4B look for an `instruct` tag at https://ollama.com/library/qwen3/tags) or a hybrid
+model like `qwen3:8b` with `JARVIS_OLLAMA_THINK=false`. Streamed `assistant_delta` events may still
+contain the reasoning of such a model; only the final `assistant_message` is clean.
+
 ## Frontend: install, build, run
 ```powershell
 cd frontend
@@ -88,7 +98,7 @@ npm run dev                  # http://127.0.0.1:1420
 | `JARVIS_OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama server |
 | `JARVIS_OLLAMA_ALLOW_REMOTE` | `false` | The backend refuses a non-loopback Ollama URL unless this is `true`, so prompts cannot leave the computer by accident. |
 | `JARVIS_OLLAMA_MODEL` | `qwen3:8b` | Model used for chat; choose it with `python -m app.bench` |
-| `JARVIS_OLLAMA_THINK` | `false` | `true`, `false`, `default` (model decides) or a model level such as `low`. `false` gives the fastest answers; reasoning text is never shown. |
+| `JARVIS_OLLAMA_THINK` | `false` | `true`, `false`, `default` (model decides) or a model level such as `low`. `false` gives the fastest answers on hybrid models; thinking-only models ignore it (see Thinking models). |
 | `JARVIS_OLLAMA_NUM_CTX` | `4096` | Context window in tokens (minimum 512). More context needs more GPU memory. |
 | `JARVIS_OLLAMA_KEEP_ALIVE` | `10m` | How long Ollama keeps the model loaded after the last request |
 | `JARVIS_OLLAMA_TIMEOUT_SECONDS` | `120` | Longest silence from Ollama before a request fails (minimum 5) |
