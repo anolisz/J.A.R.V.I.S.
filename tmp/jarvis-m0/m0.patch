@@ -1,0 +1,1469 @@
+diff --git a/.gitignore b/.gitignore
+index 2a7803c..6ed43a8 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -14,3 +14,5 @@ frontend/src-tauri/target/
+ .vscode/
+ .idea/
+ .DS_Store
++backend/data/
++*.log
+diff --git a/README.md b/README.md
+index c6a3183..cb1d0f1 100644
+--- a/README.md
++++ b/README.md
+@@ -1,41 +1,88 @@
+ # J.A.R.V.I.S. Code Skeleton
+ 
+-This is a modular starter repository, not a finished assistant. Search for `TODO(JARVIS)`.
++A modular starter repository for a local-first, Hungarian-speaking desktop assistant. It is a
++scaffold, not a finished assistant: search for `TODO(JARVIS)`. Work is split into milestones
++(see [docs/ROADMAP.md](docs/ROADMAP.md)); **current state: M0 (reproducible baseline)**.
+ 
+ ## Stack
+-- Python 3.11+, FastAPI, asyncio, Pydantic, SQLite
+-- Ollama local LLM adapter
+-- Faster-Whisper STT, Silero VAD, pluggable wake-word adapter, Piper TTS
+-- Tauri 2 + React + TypeScript
+-- HTTP commands and WebSocket events
++- Python 3.11+ (tested on 3.12), FastAPI, asyncio, Pydantic, SQLite
++- Ollama local LLM adapter (text chat is implemented in M1)
++- Faster-Whisper STT, Silero VAD, pluggable wake-word adapter, Piper TTS (M5, not started)
++- Tauri 2 + React + TypeScript; HTTP commands and WebSocket events
+ 
+-## Start backend (PowerShell)
++## Prerequisites (Windows 11)
++| Tool | Needed for | Check |
++|---|---|---|
++| Python 3.11+ | backend | `python --version` |
++| Node.js 20.19+ or 22.12+ (Vite 8 requirement) | frontend | `node --version` |
++| Ollama | LLM (from M1) | `ollama --version` |
++| Rust + MSVC build tools + WebView2 | Tauri desktop shell (from M2) | `rustc --version` |
++
++## Backend: install, test, run (PowerShell)
+ ```powershell
+ cd backend
+ python -m venv .venv
+ .venv\Scripts\Activate.ps1
+-pip install -e ".[dev]"
++pip install -e ".[dev]" -c constraints.txt
+ Copy-Item .env.example .env
++python -m pytest -v          # expect: all passed, 5 xfailed (known security gaps, fixed in M3)
++ruff check .                 # expect: All checks passed!
++ruff format --check .        # expect: files already formatted
+ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+ ```
+-Health: http://127.0.0.1:8000/api/health
++Run these from the `backend` folder: `.env` and `./data/` are resolved relative to it.
++Health check: http://127.0.0.1:8000/api/health returns `{"status":"ok","llm":"available"}` when
++Ollama is running, `"unavailable"` otherwise. `scripts\dev-backend.ps1` does the setup and run steps.
++
++If `Activate.ps1` is blocked, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+ 
+-## Start frontend
+-```bash
++## Frontend: install, build, run
++```powershell
+ cd frontend
+-npm install
+-npm run dev
++npm ci
++npm run build                # type-checks (tsc) then builds into frontend/dist
++npm run dev                  # http://127.0.0.1:1420
++```
++`scripts\dev-frontend.ps1` runs `npm ci` when needed and starts the dev server. The Tauri shell
++(`npm run tauri dev`) is repaired in M2 and does not build yet.
++
++## Configuration (`backend/.env`, see `backend/.env.example`)
++| Variable | Default | Meaning |
++|---|---|---|
++| `JARVIS_APP_NAME` | `J.A.R.V.I.S.` | Display name |
++| `JARVIS_ENV` | `development` | Environment label |
++| `JARVIS_HOST` | `127.0.0.1` | Intended bind address. Currently informational: pass `--host 127.0.0.1` to uvicorn. Never expose the backend to a network. |
++| `JARVIS_PORT` | `8000` | Intended port (informational, as above) |
++| `JARVIS_CORS_ORIGINS` | `http://localhost:1420,http://127.0.0.1:1420,tauri://localhost` | Comma-separated browser origins allowed to call the HTTP API. `*` is refused. |
++| `JARVIS_OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama server |
++| `JARVIS_OLLAMA_MODEL` | `qwen3:8b` | Default model; to be benchmarked on 6 GB VRAM in M1 |
++| `JARVIS_DATABASE_PATH` | `./data/jarvis.sqlite3` | SQLite file (git-ignored) |
++| `JARVIS_ALLOWED_FILE_ROOTS` | empty | Semicolon-separated **absolute** folders file tools may read. Empty means no file access. |
++| `JARVIS_APPROVAL_TIMEOUT_SECONDS` | `30` | Approval expiry (used from M3) |
++
++A test (`tests/test_docs_sync.py`) fails if this table, `.env.example` and `app/config.py` drift apart.
++
++## Updating pinned dependencies
++Versions are pinned on purpose: `backend/constraints.txt` and `frontend/package-lock.json`
++(plus exact versions in `frontend/package.json`) record a combination that was built and tested together.
++To upgrade deliberately:
++```powershell
++# backend: fresh venv, install unpinned, test, then refresh the pins
++python -m venv .venv-upgrade; .venv-upgrade\Scripts\Activate.ps1
++pip install -e ".[dev]"; python -m pytest
++pip freeze --exclude-editable > constraints.txt   # then re-add the header comment
++# frontend
++npm install <package>@<version> --save-exact; npm run build
+ ```
+-For the Tauri desktop shell, install Tauri 2 prerequisites and run `npm run tauri dev`.
+ 
+ ## Safety defaults
+-- No arbitrary shell execution tool.
+-- Unknown tools must be denied.
+-- All tools must go through the central executor.
+-- File tools must be restricted to configured allowlisted roots.
+-- Model output and transcripts are untrusted.
+-- Destructive actions require visible, session-bound approval.
+-- Backend binds to loopback; do not expose it to a network.
+-- The current approval broker fails closed until its UI flow is implemented.
+-
+-Most integrations are deliberately stubs. Read `CLAUDE_HANDOFF.md`, `docs/SECURITY.md`, and `docs/ROADMAP.md`.
++- No arbitrary shell execution tool; unknown tools must be denied.
++- All tools go through the central executor; file tools are restricted to allowlisted roots.
++- Model output and transcripts are untrusted; destructive actions need visible, session-bound approval.
++- Backend binds to loopback only. The approval broker fails closed until its UI flow exists.
++- **Known gaps** (tracked as strict `xfail` tests, fixed in M3): the executor does not yet fail
++  closed on unknown policy values or audit outages, tool arguments do not yet reject extra fields,
++  and `/ws` and `POST /api/cancel` do not yet check Origin or require a session token. Do not add
++  privileged tools before M3.
++
++Read `CLAUDE_HANDOFF.md`, `docs/SECURITY.md` and `docs/ROADMAP.md` before changing anything.
+diff --git a/backend/.env.example b/backend/.env.example
+index 3853e2d..9bec259 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -2,8 +2,11 @@ JARVIS_APP_NAME=J.A.R.V.I.S.
+ JARVIS_ENV=development
+ JARVIS_HOST=127.0.0.1
+ JARVIS_PORT=8000
++# Comma-separated browser origins allowed to call the HTTP API (CORS).
++JARVIS_CORS_ORIGINS=http://localhost:1420,http://127.0.0.1:1420,tauri://localhost
+ JARVIS_OLLAMA_BASE_URL=http://127.0.0.1:11434
+ JARVIS_OLLAMA_MODEL=qwen3:8b
+ JARVIS_DATABASE_PATH=./data/jarvis.sqlite3
++# Semicolon-separated absolute folders the file tools may read. Empty = no file access.
+ JARVIS_ALLOWED_FILE_ROOTS=
+ JARVIS_APPROVAL_TIMEOUT_SECONDS=30
+diff --git a/backend/app/api/event_bus.py b/backend/app/api/event_bus.py
+index 8aa7ad7..4a9545b 100644
+--- a/backend/app/api/event_bus.py
++++ b/backend/app/api/event_bus.py
+@@ -1,20 +1,28 @@
+ import asyncio
++
+ from fastapi import WebSocket
++
+ from app.models.events import BackendEvent
+ 
++
+ class EventBus:
+     def __init__(self):
+         self.clients: set[WebSocket] = set()
+         self.lock = asyncio.Lock()
+ 
+     async def connect(self, ws: WebSocket):
+-        async with self.lock: self.clients.add(ws)
++        async with self.lock:
++            self.clients.add(ws)
+ 
+     async def disconnect(self, ws: WebSocket):
+-        async with self.lock: self.clients.discard(ws)
++        async with self.lock:
++            self.clients.discard(ws)
+ 
+     async def publish(self, event: BackendEvent):
+-        async with self.lock: clients = list(self.clients)
++        async with self.lock:
++            clients = list(self.clients)
+         for ws in clients:
+-            try: await ws.send_json(event.model_dump(mode="json"))
+-            except Exception: await self.disconnect(ws)
++            try:
++                await ws.send_json(event.model_dump(mode="json"))
++            except Exception:
++                await self.disconnect(ws)
+diff --git a/backend/app/api/routes.py b/backend/app/api/routes.py
+index 797f8ac..7c98c2b 100644
+--- a/backend/app/api/routes.py
++++ b/backend/app/api/routes.py
+@@ -1,17 +1,21 @@
+ from fastapi import APIRouter, Request
++
+ from app.models.events import ChatRequest, ChatResponse
+ 
+ router = APIRouter()
+ 
++
+ @router.get("/health")
+ async def health(request: Request):
+     services = request.app.state.services
+     return {"status": "ok", "llm": await services.llm.health_status()}
+ 
++
+ @router.post("/chat", response_model=ChatResponse)
+ async def chat(body: ChatRequest, request: Request):
+     return await request.app.state.services.orchestrator.chat(body)
+ 
++
+ @router.post("/cancel")
+ async def cancel(request: Request):
+     await request.app.state.services.orchestrator.cancel_active_turn()
+diff --git a/backend/app/api/websocket.py b/backend/app/api/websocket.py
+index 8284fc9..cf7e97a 100644
+--- a/backend/app/api/websocket.py
++++ b/backend/app/api/websocket.py
+@@ -1,12 +1,14 @@
+ from fastapi import WebSocket, WebSocketDisconnect
+ 
++
+ async def websocket_endpoint(websocket: WebSocket):
+     # TODO(JARVIS): validate Origin and authenticate before privileged use.
+     await websocket.accept()
+     bus = websocket.app.state.services.events
+     await bus.connect(websocket)
+     try:
+-        while True: await websocket.receive_text()
++        while True:
++            await websocket.receive_text()
+     except WebSocketDisconnect:
+         pass
+     finally:
+diff --git a/backend/app/audio/audio_manager.py b/backend/app/audio/audio_manager.py
+index 8ef2322..06aa72f 100644
+--- a/backend/app/audio/audio_manager.py
++++ b/backend/app/audio/audio_manager.py
+@@ -2,8 +2,10 @@ class AudioManager:
+     async def start_capture(self):
+         # TODO(JARVIS): microphone selection, bounded capture and lifecycle management.
+         raise NotImplementedError
++
+     async def stop_capture(self) -> bytes:
+         raise NotImplementedError
++
+     async def interrupt_playback(self):
+         # TODO(JARVIS): stop current playback and cancel queued TTS immediately.
+         raise NotImplementedError
+diff --git a/backend/app/audio/stt.py b/backend/app/audio/stt.py
+index 21b345b..65fbade 100644
+--- a/backend/app/audio/stt.py
++++ b/backend/app/audio/stt.py
+@@ -1,8 +1,10 @@
+ class SpeechToText:
+     def __init__(self, model_size="small", device="auto"):
+         self.model_size, self.device, self.model = model_size, device, None
++
+     def load(self):
+         # TODO(JARVIS): Faster-Whisper initialization and explicit CUDA/CPU compute type.
+         raise NotImplementedError
++
+     def transcribe(self, audio: bytes, language="hu") -> str:
+         raise NotImplementedError
+diff --git a/backend/app/audio/tts.py b/backend/app/audio/tts.py
+index f7eb4ec..096bc85 100644
+--- a/backend/app/audio/tts.py
++++ b/backend/app/audio/tts.py
+@@ -2,6 +2,7 @@ class TextToSpeech:
+     async def synthesize(self, text: str) -> bytes:
+         # TODO(JARVIS): local Piper synthesis, chunking and audio format handling.
+         raise NotImplementedError
++
+     async def stop(self):
+         # TODO(JARVIS): cancel active synthesis/playback.
+         return None
+diff --git a/backend/app/audio/vad.py b/backend/app/audio/vad.py
+index 12d9b28..bc67660 100644
+--- a/backend/app/audio/vad.py
++++ b/backend/app/audio/vad.py
+@@ -2,5 +2,6 @@ class VoiceActivityDetector:
+     def load(self):
+         # TODO(JARVIS): initialize Silero VAD and tune thresholds/hangover.
+         raise NotImplementedError
++
+     def is_speech(self, frame: bytes) -> bool:
+         raise NotImplementedError
+diff --git a/backend/app/audio/wake_word.py b/backend/app/audio/wake_word.py
+index 74a0b7a..03eb03f 100644
+--- a/backend/app/audio/wake_word.py
++++ b/backend/app/audio/wake_word.py
+@@ -4,5 +4,6 @@ class WakeWordDetector:
+     def load(self):
+         # TODO(JARVIS): openWakeWord/custom model integration.
+         raise NotImplementedError
++
+     def process(self, frame: bytes) -> bool:
+         raise NotImplementedError
+diff --git a/backend/app/brain/context_manager.py b/backend/app/brain/context_manager.py
+index 31d908c..e9c9218 100644
+--- a/backend/app/brain/context_manager.py
++++ b/backend/app/brain/context_manager.py
+@@ -1,11 +1,13 @@
+ from dataclasses import dataclass, field
+ from uuid import uuid4
+ 
++
+ @dataclass
+ class Conversation:
+     conversation_id: str
+     messages: list[dict[str, str]] = field(default_factory=list)
+ 
++
+ class ContextManager:
+     def __init__(self, max_messages: int = 20):
+         self.max_messages = max_messages
+@@ -17,4 +19,4 @@ class ContextManager:
+ 
+     def append(self, conversation: Conversation, role: str, content: str):
+         conversation.messages.append({"role": role, "content": content})
+-        conversation.messages = conversation.messages[-self.max_messages:]
++        conversation.messages = conversation.messages[-self.max_messages :]
+diff --git a/backend/app/brain/llm_client.py b/backend/app/brain/llm_client.py
+index 8a4e3db..7c6f96f 100644
+--- a/backend/app/brain/llm_client.py
++++ b/backend/app/brain/llm_client.py
+@@ -1,6 +1,8 @@
+-import httpx
+ from typing import Any
+ 
++import httpx
++
++
+ class OllamaClient:
+     def __init__(self, base_url: str, model: str):
+         self.base_url, self.model = base_url.rstrip("/"), model
+diff --git a/backend/app/brain/orchestrator.py b/backend/app/brain/orchestrator.py
+index 68c1327..1ff5fcd 100644
+--- a/backend/app/brain/orchestrator.py
++++ b/backend/app/brain/orchestrator.py
+@@ -1,12 +1,14 @@
+-from app.models.events import ChatRequest, ChatResponse, BackendEvent, EventType, AssistantState
++from app.models.events import AssistantState, BackendEvent, ChatRequest, ChatResponse, EventType
++
+ 
+ class Orchestrator:
+     def __init__(self, llm, contexts, events):
+         self.llm, self.contexts, self.events = llm, contexts, events
+ 
+     async def set_state(self, state: AssistantState):
+-        await self.events.publish(BackendEvent(type=EventType.STATE_CHANGED,
+-                                                payload={"state": state.value}))
++        await self.events.publish(
++            BackendEvent(type=EventType.STATE_CHANGED, payload={"state": state.value})
++        )
+ 
+     async def chat(self, request: ChatRequest) -> ChatResponse:
+         conversation = self.contexts.get_or_create(request.conversation_id)
+@@ -15,8 +17,12 @@ class Orchestrator:
+         try:
+             answer = await self.llm.chat(conversation.messages)
+             self.contexts.append(conversation, "assistant", answer)
+-            await self.events.publish(BackendEvent(type=EventType.ASSISTANT_MESSAGE,
+-                payload={"conversation_id": conversation.conversation_id, "text": answer}))
++            await self.events.publish(
++                BackendEvent(
++                    type=EventType.ASSISTANT_MESSAGE,
++                    payload={"conversation_id": conversation.conversation_id, "text": answer},
++                )
++            )
+             return ChatResponse(conversation_id=conversation.conversation_id, message=answer)
+         finally:
+             await self.set_state(AssistantState.IDLE)
+diff --git a/backend/app/config.py b/backend/app/config.py
+index f5e6781..4741229 100644
+--- a/backend/app/config.py
++++ b/backend/app/config.py
+@@ -1,13 +1,17 @@
+ from functools import lru_cache
+ from pathlib import Path
++
+ from pydantic_settings import BaseSettings, SettingsConfigDict
+ 
++
+ class Settings(BaseSettings):
+     model_config = SettingsConfigDict(env_prefix="JARVIS_", env_file=".env", extra="ignore")
++
+     app_name: str = "J.A.R.V.I.S."
+     env: str = "development"
+     host: str = "127.0.0.1"
+     port: int = 8000
++    cors_origins: str = "http://localhost:1420,http://127.0.0.1:1420,tauri://localhost"
+     ollama_base_url: str = "http://127.0.0.1:11434"
+     ollama_model: str = "qwen3:8b"
+     database_path: Path = Path("./data/jarvis.sqlite3")
+@@ -15,7 +19,29 @@ class Settings(BaseSettings):
+     approval_timeout_seconds: int = 30
+ 
+     def file_roots(self) -> list[Path]:
+-        return [Path(p).expanduser().resolve() for p in self.allowed_file_roots.split(";") if p.strip()]
++        """Allowed folders for file tools. Entries must be absolute; anything else is an error.
++
++        A relative entry would silently resolve against the current working directory, which
++        changes with where the server was started, so it is refused instead of guessed.
++        """
++        roots: list[Path] = []
++        for raw in self.allowed_file_roots.split(";"):
++            entry = raw.strip()
++            if not entry:
++                continue
++            path = Path(entry).expanduser()
++            if not path.is_absolute():
++                raise ValueError(f"JARVIS_ALLOWED_FILE_ROOTS entry is not absolute: {entry!r}")
++            roots.append(path.resolve())
++        return roots
++
++    def cors_origin_list(self) -> list[str]:
++        """Exact origins only. A wildcard is rejected because it would defeat the allowlist."""
++        origins = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
++        if "*" in origins:
++            raise ValueError("JARVIS_CORS_ORIGINS must not contain '*'")
++        return origins
++
+ 
+ @lru_cache
+ def get_settings() -> Settings:
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 63aaab7..7d14a45 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -1,11 +1,14 @@
+ from contextlib import asynccontextmanager
++
+ from fastapi import FastAPI
+ from fastapi.middleware.cors import CORSMiddleware
+-from app.config import get_settings
++
+ from app.api.routes import router
+ from app.api.websocket import websocket_endpoint
++from app.config import Settings, get_settings
+ from app.services.container import ServiceContainer
+ 
++
+ @asynccontextmanager
+ async def lifespan(app: FastAPI):
+     services = ServiceContainer(get_settings())
+@@ -14,13 +17,21 @@ async def lifespan(app: FastAPI):
+     yield
+     await services.stop()
+ 
+-def create_app() -> FastAPI:
++
++def create_app(settings: Settings | None = None) -> FastAPI:
++    settings = settings or get_settings()
+     app = FastAPI(title="J.A.R.V.I.S.", lifespan=lifespan)
+-    # Development origins only. Tighten and authenticate before privileged tools.
+-    app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:1420", "tauri://localhost"],
+-                       allow_methods=["GET", "POST"], allow_headers=["Content-Type", "Authorization"])
++    # Origins come from configuration. CORS is a browser-side convenience, not authentication:
++    # TODO(JARVIS, M3): Origin/Host checks and a session token before privileged tools.
++    app.add_middleware(
++        CORSMiddleware,
++        allow_origins=settings.cors_origin_list(),
++        allow_methods=["GET", "POST"],
++        allow_headers=["Content-Type", "Authorization"],
++    )
+     app.include_router(router, prefix="/api")
+     app.websocket("/ws")(websocket_endpoint)
+     return app
+ 
++
+ app = create_app()
+diff --git a/backend/app/memory/database.py b/backend/app/memory/database.py
+index c4ae542..9a6e8f8 100644
+--- a/backend/app/memory/database.py
++++ b/backend/app/memory/database.py
+@@ -1,6 +1,7 @@
+ import sqlite3
+ from pathlib import Path
+ 
++
+ class Database:
+     def __init__(self, path: Path):
+         self.path, self.connection = path, None
+@@ -10,7 +11,7 @@ class Database:
+         self.connection = sqlite3.connect(self.path)
+         self.connection.row_factory = sqlite3.Row
+         self.connection.execute("PRAGMA foreign_keys=ON")
+-        self.connection.executescript('''
++        self.connection.executescript("""
+           CREATE TABLE IF NOT EXISTS conversations (
+             id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+           );
+@@ -20,8 +21,10 @@ class Database:
+             role TEXT NOT NULL, content TEXT NOT NULL,
+             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+           );
+-        ''')
++        """)
+         self.connection.commit()
+ 
+     def close(self):
+-        if self.connection: self.connection.close(); self.connection = None
++        if self.connection:
++            self.connection.close()
++            self.connection = None
+diff --git a/backend/app/models/events.py b/backend/app/models/events.py
+index d45d892..750210f 100644
+--- a/backend/app/models/events.py
++++ b/backend/app/models/events.py
+@@ -1,29 +1,44 @@
+-from datetime import datetime, timezone
++from datetime import UTC, datetime
+ from enum import StrEnum
+ from typing import Any
+ from uuid import uuid4
++
+ from pydantic import BaseModel, Field
+ 
++
+ class AssistantState(StrEnum):
+-    IDLE="IDLE"; LISTENING="LISTENING"; TRANSCRIBING="TRANSCRIBING"
+-    THINKING="THINKING"; WAITING_APPROVAL="WAITING_APPROVAL"
+-    EXECUTING="EXECUTING"; SPEAKING="SPEAKING"; ERROR="ERROR"
++    IDLE = "IDLE"
++    LISTENING = "LISTENING"
++    TRANSCRIBING = "TRANSCRIBING"
++    THINKING = "THINKING"
++    WAITING_APPROVAL = "WAITING_APPROVAL"
++    EXECUTING = "EXECUTING"
++    SPEAKING = "SPEAKING"
++    ERROR = "ERROR"
++
+ 
+ class EventType(StrEnum):
+-    STATE_CHANGED="state_changed"; TRANSCRIPT="transcript"
+-    ASSISTANT_DELTA="assistant_delta"; ASSISTANT_MESSAGE="assistant_message"
+-    APPROVAL_REQUIRED="approval_required"; TOOL_RESULT="tool_result"; ERROR="error"
++    STATE_CHANGED = "state_changed"
++    TRANSCRIPT = "transcript"
++    ASSISTANT_DELTA = "assistant_delta"
++    ASSISTANT_MESSAGE = "assistant_message"
++    APPROVAL_REQUIRED = "approval_required"
++    TOOL_RESULT = "tool_result"
++    ERROR = "error"
++
+ 
+ class BackendEvent(BaseModel):
+     event_id: str = Field(default_factory=lambda: str(uuid4()))
+     type: EventType
+-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
++    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+     payload: dict[str, Any] = Field(default_factory=dict)
+ 
++
+ class ChatRequest(BaseModel):
+     text: str = Field(min_length=1, max_length=20000)
+     conversation_id: str | None = None
+ 
++
+ class ChatResponse(BaseModel):
+     conversation_id: str
+     message: str
+diff --git a/backend/app/models/tools.py b/backend/app/models/tools.py
+index 7a54b71..78567cd 100644
+--- a/backend/app/models/tools.py
++++ b/backend/app/models/tools.py
+@@ -1,15 +1,21 @@
+ from enum import StrEnum
+ from typing import Any
++
+ from pydantic import BaseModel, ConfigDict, Field
+ 
++
+ class PermissionLevel(StrEnum):
+-    AUTO="auto"; CONFIRM="confirm"; DENY="deny"
++    AUTO = "auto"
++    CONFIRM = "confirm"
++    DENY = "deny"
++
+ 
+ class ToolCall(BaseModel):
+     model_config = ConfigDict(extra="forbid")
+     name: str = Field(min_length=1, max_length=100)
+     arguments: dict[str, Any] = Field(default_factory=dict)
+ 
++
+ class ToolResult(BaseModel):
+     tool_name: str
+     status: str
+diff --git a/backend/app/security/audit.py b/backend/app/security/audit.py
+index 5b699c0..5afa218 100644
+--- a/backend/app/security/audit.py
++++ b/backend/app/security/audit.py
+@@ -1,7 +1,10 @@
+ import logging
+ 
++
+ class AuditLogger:
+-    def __init__(self): self.logger = logging.getLogger("jarvis.audit")
++    def __init__(self):
++        self.logger = logging.getLogger("jarvis.audit")
++
+     async def record(self, event: str, metadata: dict):
+         # TODO(JARVIS): persist sanitized structured events in SQLite.
+         self.logger.info("%s %s", event, metadata)
+diff --git a/backend/app/security/policy_engine.py b/backend/app/security/policy_engine.py
+index 8cd6754..f2c4230 100644
+--- a/backend/app/security/policy_engine.py
++++ b/backend/app/security/policy_engine.py
+@@ -1,5 +1,3 @@
+-from app.models.tools import PermissionLevel
+-
+ class PolicyEngine:
+     def evaluate(self, tool):
+         # Trusted application policy only; never model-controlled.
+diff --git a/backend/app/services/container.py b/backend/app/services/container.py
+index 9a559ff..81a47a0 100644
+--- a/backend/app/services/container.py
++++ b/backend/app/services/container.py
+@@ -1,16 +1,17 @@
+ from app.api.event_bus import EventBus
+-from app.brain.llm_client import OllamaClient
+ from app.brain.context_manager import ContextManager
++from app.brain.llm_client import OllamaClient
+ from app.brain.orchestrator import Orchestrator
+ from app.memory.database import Database
+ from app.security.approval_broker import ApprovalBroker
+ from app.security.audit import AuditLogger
+ from app.security.policy_engine import PolicyEngine
+-from app.tools.registry import ToolRegistry
+-from app.tools.executor import ToolExecutor
+-from app.tools.system_tools import register_system_tools
+ from app.tools.application_tools import register_application_tools
++from app.tools.executor import ToolExecutor
+ from app.tools.file_tools import register_file_tools
++from app.tools.registry import ToolRegistry
++from app.tools.system_tools import register_system_tools
++
+ 
+ class ServiceContainer:
+     def __init__(self, settings):
+diff --git a/backend/app/tools/application_tools.py b/backend/app/tools/application_tools.py
+index 69f5940..c286468 100644
+--- a/backend/app/tools/application_tools.py
++++ b/backend/app/tools/application_tools.py
+@@ -1,14 +1,25 @@
+ from pydantic import BaseModel, Field
++
+ from app.models.tools import PermissionLevel
+ from app.tools.registry import ToolDefinition
+ 
++
+ class OpenApplicationArgs(BaseModel):
+     app_id: str = Field(min_length=1, max_length=40)
+ 
++
+ async def open_application(app_id: str):
+     # TODO(JARVIS): map app_id to fixed allowlist; never accept arbitrary executable paths.
+     raise NotImplementedError
+ 
++
+ def register_application_tools(registry):
+-    registry.register(ToolDefinition("open_application", "Open an allowlisted application.",
+-        OpenApplicationArgs, PermissionLevel.CONFIRM, open_application))
++    registry.register(
++        ToolDefinition(
++            "open_application",
++            "Open an allowlisted application.",
++            OpenApplicationArgs,
++            PermissionLevel.CONFIRM,
++            open_application,
++        )
++    )
+diff --git a/backend/app/tools/executor.py b/backend/app/tools/executor.py
+index b2d8668..4b89f6a 100644
+--- a/backend/app/tools/executor.py
++++ b/backend/app/tools/executor.py
+@@ -1,4 +1,5 @@
+-from app.models.tools import ToolCall, ToolResult, PermissionLevel
++from app.models.tools import PermissionLevel, ToolCall, ToolResult
++
+ 
+ class ToolExecutor:
+     def __init__(self, registry, policies, approvals, audit):
+diff --git a/backend/app/tools/file_tools.py b/backend/app/tools/file_tools.py
+index 29cf1ee..555a495 100644
+--- a/backend/app/tools/file_tools.py
++++ b/backend/app/tools/file_tools.py
+@@ -1,12 +1,16 @@
+ from pathlib import Path
++
+ from pydantic import BaseModel, Field
++
+ from app.models.tools import PermissionLevel
+ from app.tools.registry import ToolDefinition
+ 
++
+ class SearchFilesArgs(BaseModel):
+     root_id: str = Field(min_length=1, max_length=40)
+     query: str = Field(min_length=1, max_length=200)
+ 
++
+ def resolve_under_root(root: Path, relative: str) -> Path:
+     # TODO(JARVIS): test symlinks, Windows UNC/drive paths and TOCTOU behavior.
+     candidate = (root / relative).resolve()
+@@ -14,10 +18,19 @@ def resolve_under_root(root: Path, relative: str) -> Path:
+         raise PermissionError("Path escapes allowlisted root")
+     return candidate
+ 
++
+ async def search_files(root_id: str, query: str):
+     # TODO(JARVIS): resolve root_id from configured roots; never accept arbitrary paths.
+     raise NotImplementedError
+ 
++
+ def register_file_tools(registry):
+-    registry.register(ToolDefinition("search_files", "Search names in an approved directory.",
+-        SearchFilesArgs, PermissionLevel.AUTO, search_files))
++    registry.register(
++        ToolDefinition(
++            "search_files",
++            "Search names in an approved directory.",
++            SearchFilesArgs,
++            PermissionLevel.AUTO,
++            search_files,
++        )
++    )
+diff --git a/backend/app/tools/registry.py b/backend/app/tools/registry.py
+index 3d28361..a2c5264 100644
+--- a/backend/app/tools/registry.py
++++ b/backend/app/tools/registry.py
+@@ -1,10 +1,14 @@
++from collections.abc import Awaitable, Callable
+ from dataclasses import dataclass
+-from typing import Any, Awaitable, Callable
++from typing import Any
++
+ from pydantic import BaseModel
++
+ from app.models.tools import PermissionLevel
+ 
+ ToolFunction = Callable[..., Awaitable[dict[str, Any]]]
+ 
++
+ @dataclass(frozen=True)
+ class ToolDefinition:
+     name: str
+@@ -13,13 +17,26 @@ class ToolDefinition:
+     permission: PermissionLevel
+     function: ToolFunction
+ 
++
+ class ToolRegistry:
+-    def __init__(self): self.tools: dict[str, ToolDefinition] = {}
++    def __init__(self):
++        self.tools: dict[str, ToolDefinition] = {}
++
+     def register(self, tool: ToolDefinition):
+-        if tool.name in self.tools: raise ValueError(f"Duplicate tool: {tool.name}")
++        if tool.name in self.tools:
++            raise ValueError(f"Duplicate tool: {tool.name}")
+         self.tools[tool.name] = tool
+-    def get(self, name: str): return self.tools.get(name)
++
++    def get(self, name: str):
++        return self.tools.get(name)
++
+     def descriptions_for_llm(self):
+         # Never disclose or accept permission authority from model-generated arguments.
+-        return [{"name": t.name, "description": t.description,
+-                 "parameters": t.args_model.model_json_schema()} for t in self.tools.values()]
++        return [
++            {
++                "name": t.name,
++                "description": t.description,
++                "parameters": t.args_model.model_json_schema(),
++            }
++            for t in self.tools.values()
++        ]
+diff --git a/backend/app/tools/system_tools.py b/backend/app/tools/system_tools.py
+index 5efce38..fa82a04 100644
+--- a/backend/app/tools/system_tools.py
++++ b/backend/app/tools/system_tools.py
+@@ -1,14 +1,25 @@
+ from pydantic import BaseModel
++
+ from app.models.tools import PermissionLevel
+ from app.tools.registry import ToolDefinition
+ 
++
+ class EmptyArgs(BaseModel):
+     pass
+ 
++
+ async def get_system_status():
+     # TODO(JARVIS): implement limited psutil metrics.
+     return {"status": "not_implemented"}
+ 
++
+ def register_system_tools(registry):
+-    registry.register(ToolDefinition("get_system_status", "Return limited system metrics.",
+-                                     EmptyArgs, PermissionLevel.AUTO, get_system_status))
++    registry.register(
++        ToolDefinition(
++            "get_system_status",
++            "Return limited system metrics.",
++            EmptyArgs,
++            PermissionLevel.AUTO,
++            get_system_status,
++        )
++    )
+diff --git a/backend/constraints.txt b/backend/constraints.txt
+new file mode 100644
+index 0000000..b7b14d2
+--- /dev/null
++++ b/backend/constraints.txt
+@@ -0,0 +1,35 @@
++# Pinned versions verified together on 2026-12-20 (Python 3.12.3, Linux).
++# Use as a *constraints* file (-c), never as requirements (-r): it only limits
++# versions and does not force-install platform-specific packages (e.g. uvloop).
++# Regenerate: see README "Updating pinned dependencies".
++annotated-doc==0.0.7
++annotated-types==0.8.0
++anyio==4.16.0
++certifi==2026.11.20
++click==8.5.1
++fastapi==0.168.3
++h11==0.16.0
++httpcore==1.0.9
++httptools==0.9.0
++httpx==0.29.0
++idna==3.22
++iniconfig==2.3.1
++opentelemetry-api==1.46.2
++packaging==26.4
++pluggy==1.7.0
++pydantic==2.14.4
++pydantic-settings==2.16.4
++pydantic_core==2.50.5
++Pygments==2.21.0
++pytest==9.2.0
++pytest-asyncio==1.5.0
++python-dotenv==1.2.4
++PyYAML==6.0.5
++ruff==0.17.8
++starlette==1.11.2
++typing-inspection==0.4.5
++typing_extensions==4.16.0
++uvicorn==0.58.0
++uvloop==0.24.0
++watchfiles==1.3.0
++websockets==17.4
+diff --git a/backend/pyproject.toml b/backend/pyproject.toml
+index c97d42e..2d30aa4 100644
+--- a/backend/pyproject.toml
++++ b/backend/pyproject.toml
+@@ -6,8 +6,13 @@ build-backend = "setuptools.build_meta"
+ name = "jarvis-backend"
+ version = "0.1.0"
+ requires-python = ">=3.11"
+-dependencies = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "pydantic>=2.8",
+-                "pydantic-settings>=2.4", "httpx>=0.27"]
++dependencies = [
++    "fastapi>=0.115",
++    "uvicorn[standard]>=0.30",
++    "pydantic>=2.8",
++    "pydantic-settings>=2.4",
++    "httpx>=0.27",
++]
+ 
+ [project.optional-dependencies]
+ dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.6"]
+@@ -19,4 +24,13 @@ include = ["app*"]
+ 
+ [tool.pytest.ini_options]
+ asyncio_mode = "auto"
++asyncio_default_fixture_loop_scope = "function"
+ testpaths = ["tests"]
++filterwarnings = ["error"]
++
++[tool.ruff]
++line-length = 100
++target-version = "py311"
++
++[tool.ruff.lint]
++select = ["E", "F", "I", "UP", "B"]
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+new file mode 100644
+index 0000000..a3bbbc7
+--- /dev/null
++++ b/backend/tests/conftest.py
+@@ -0,0 +1,11 @@
++import pytest
++
++
++@pytest.fixture(autouse=True)
++def _isolate_jarvis_env(monkeypatch):
++    """Tests must not depend on the developer's shell or .env: drop JARVIS_* variables."""
++    import os
++
++    for key in list(os.environ):
++        if key.startswith("JARVIS_"):
++            monkeypatch.delenv(key)
+diff --git a/backend/tests/test_approval.py b/backend/tests/test_approval.py
+index e23eef7..368fdb6 100644
+--- a/backend/tests/test_approval.py
++++ b/backend/tests/test_approval.py
+@@ -1,6 +1,8 @@
+ import pytest
+-from app.security.approval_broker import ApprovalBroker
++
+ from app.models.tools import ToolCall
++from app.security.approval_broker import ApprovalBroker
++
+ 
+ @pytest.mark.asyncio
+ async def test_approval_fails_closed_until_ui_exists():
+diff --git a/backend/tests/test_config.py b/backend/tests/test_config.py
+new file mode 100644
+index 0000000..39c2a86
+--- /dev/null
++++ b/backend/tests/test_config.py
+@@ -0,0 +1,42 @@
++from pathlib import Path
++
++import pytest
++
++from app.config import Settings
++
++
++def test_defaults_are_loopback_only():
++    settings = Settings(_env_file=None)
++    assert settings.host == "127.0.0.1"
++    assert settings.ollama_base_url.startswith("http://127.0.0.1")
++
++
++def test_no_file_roots_by_default():
++    assert Settings(_env_file=None).file_roots() == []
++
++
++def test_file_roots_split_resolve_and_skip_blanks(tmp_path):
++    a, b = tmp_path / "a", tmp_path / "b"
++    settings = Settings(_env_file=None, allowed_file_roots=f"{a};; {b} ;")
++    assert settings.file_roots() == [a.resolve(), b.resolve()]
++
++
++def test_environment_variables_override_defaults(monkeypatch):
++    monkeypatch.setenv("JARVIS_PORT", "8123")
++    monkeypatch.setenv("JARVIS_OLLAMA_MODEL", "qwen3:4b")
++    settings = Settings(_env_file=None)
++    assert (settings.port, settings.ollama_model) == (8123, "qwen3:4b")
++
++
++def test_database_path_is_a_path():
++    assert isinstance(Settings(_env_file=None).database_path, Path)
++
++
++def test_cors_origin_list_trims_and_skips_blanks():
++    settings = Settings(_env_file=None, cors_origins=" http://a.test , ,http://b.test ")
++    assert settings.cors_origin_list() == ["http://a.test", "http://b.test"]
++
++
++def test_relative_file_root_is_refused():
++    with pytest.raises(ValueError, match="not absolute"):
++        Settings(_env_file=None, allowed_file_roots="docs").file_roots()
+diff --git a/backend/tests/test_context_manager.py b/backend/tests/test_context_manager.py
+new file mode 100644
+index 0000000..127f3ff
+--- /dev/null
++++ b/backend/tests/test_context_manager.py
+@@ -0,0 +1,21 @@
++from app.brain.context_manager import ContextManager
++
++
++def test_same_id_returns_same_conversation():
++    contexts = ContextManager()
++    assert contexts.get_or_create("abc") is contexts.get_or_create("abc")
++
++
++def test_missing_id_creates_distinct_conversations():
++    contexts = ContextManager()
++    assert (
++        contexts.get_or_create(None).conversation_id != contexts.get_or_create(None).conversation_id
++    )
++
++
++def test_history_is_bounded_and_keeps_newest():
++    contexts = ContextManager(max_messages=3)
++    conversation = contexts.get_or_create("c")
++    for i in range(10):
++        contexts.append(conversation, "user", f"m{i}")
++    assert [m["content"] for m in conversation.messages] == ["m7", "m8", "m9"]
+diff --git a/backend/tests/test_cors.py b/backend/tests/test_cors.py
+new file mode 100644
+index 0000000..7f59a62
+--- /dev/null
++++ b/backend/tests/test_cors.py
+@@ -0,0 +1,48 @@
++import httpx
++import pytest
++
++from app.config import Settings
++from app.main import create_app
++
++PREFLIGHT = {
++    "Access-Control-Request-Method": "POST",
++    "Access-Control-Request-Headers": "content-type",
++}
++
++
++def _client(**overrides) -> httpx.AsyncClient:
++    # ASGITransport does not run the lifespan, so no database or Ollama client is created.
++    app = create_app(Settings(_env_file=None, **overrides))
++    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
++
++
++async def _preflight(origin: str, **overrides) -> httpx.Response:
++    async with _client(**overrides) as client:
++        return await client.options("/api/chat", headers={"Origin": origin, **PREFLIGHT})
++
++
++@pytest.mark.parametrize(
++    "origin", ["http://localhost:1420", "http://127.0.0.1:1420", "tauri://localhost"]
++)
++async def test_default_dev_origins_pass_preflight(origin):
++    response = await _preflight(origin)
++    assert response.status_code == 200
++    assert response.headers["access-control-allow-origin"] == origin
++
++
++@pytest.mark.parametrize("origin", ["http://evil.example", "http://127.0.0.1:9999", "null"])
++async def test_unlisted_origins_are_rejected(origin):
++    response = await _preflight(origin)
++    assert response.status_code == 400
++    assert "access-control-allow-origin" not in response.headers
++
++
++async def test_origins_come_from_settings():
++    custom = {"cors_origins": "http://example.test:1234"}
++    assert (await _preflight("http://example.test:1234", **custom)).status_code == 200
++    assert (await _preflight("http://127.0.0.1:1420", **custom)).status_code == 400
++
++
++def test_wildcard_origin_is_refused():
++    with pytest.raises(ValueError, match="must not contain"):
++        create_app(Settings(_env_file=None, cors_origins="http://a.test,*"))
+diff --git a/backend/tests/test_database.py b/backend/tests/test_database.py
+new file mode 100644
+index 0000000..6d77d59
+--- /dev/null
++++ b/backend/tests/test_database.py
+@@ -0,0 +1,40 @@
++from app.memory.database import Database
++
++
++def test_open_creates_parent_dir_and_tables(tmp_path):
++    db = Database(tmp_path / "nested" / "jarvis.sqlite3")
++    db.open()
++    try:
++        tables = {
++            row["name"]
++            for row in db.connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
++        }
++        assert {"conversations", "messages"} <= tables
++        assert db.connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
++    finally:
++        db.close()
++    assert db.connection is None
++
++
++def test_messages_require_existing_conversation(tmp_path):
++    import sqlite3
++
++    import pytest
++
++    db = Database(tmp_path / "jarvis.sqlite3")
++    db.open()
++    try:
++        with pytest.raises(sqlite3.IntegrityError):
++            db.connection.execute(
++                "INSERT INTO messages (conversation_id, role, content) VALUES ('nope', 'user', 'x')"
++            )
++    finally:
++        db.close()
++
++
++def test_close_is_idempotent(tmp_path):
++    db = Database(tmp_path / "jarvis.sqlite3")
++    db.close()
++    db.open()
++    db.close()
++    db.close()
+diff --git a/backend/tests/test_docs_sync.py b/backend/tests/test_docs_sync.py
+new file mode 100644
+index 0000000..59ab427
+--- /dev/null
++++ b/backend/tests/test_docs_sync.py
+@@ -0,0 +1,28 @@
++"""Handoff rule: keep README and .env.example synchronized with the real settings."""
++
++import re
++from pathlib import Path
++
++from app.config import Settings
++
++BACKEND = Path(__file__).resolve().parents[1]
++README = BACKEND.parent / "README.md"
++
++
++def _env_example_keys() -> set[str]:
++    text = (BACKEND / ".env.example").read_text(encoding="utf-8")
++    return set(re.findall(r"^(JARVIS_[A-Z0-9_]+)=", text, flags=re.MULTILINE))
++
++
++def _settings_keys() -> set[str]:
++    return {f"JARVIS_{name.upper()}" for name in Settings.model_fields}
++
++
++def test_env_example_matches_settings_exactly():
++    assert _env_example_keys() == _settings_keys()
++
++
++def test_readme_documents_every_setting():
++    readme = README.read_text(encoding="utf-8")
++    missing = sorted(key for key in _settings_keys() if key not in readme)
++    assert not missing, f"README.md does not mention: {missing}"
+diff --git a/backend/tests/test_executor.py b/backend/tests/test_executor.py
+new file mode 100644
+index 0000000..e875f10
+--- /dev/null
++++ b/backend/tests/test_executor.py
+@@ -0,0 +1,121 @@
++"""ToolExecutor behaviour.
++
++Passing tests pin behaviour that is already correct. The `xfail(strict=True)` tests document
++known fail-open gaps found in the M0 review; they must flip to passing in M3 (security core),
++at which point pytest reports XPASS(strict) and forces removal of the marker.
++"""
++
++import pytest
++from pydantic import BaseModel
++
++from app.models.tools import PermissionLevel, ToolCall
++from app.tools.executor import ToolExecutor
++from app.tools.registry import ToolDefinition, ToolRegistry
++
++
++class NoArgs(BaseModel):
++    pass
++
++
++class FakePolicy:
++    def __init__(self, decision):
++        self.decision = decision
++
++    def evaluate(self, tool):
++        return self.decision
++
++
++class FakeApprovals:
++    def __init__(self, answer=False):
++        self.answer, self.calls = answer, 0
++
++    async def request(self, call, session_id):
++        self.calls += 1
++        return self.answer
++
++
++class FakeAudit:
++    def __init__(self, fail=False):
++        self.fail, self.events = fail, []
++
++    async def record(self, event, metadata):
++        if self.fail:
++            raise RuntimeError("audit store unavailable")
++        self.events.append(event)
++
++
++def make(decision=PermissionLevel.AUTO, approvals=None, audit=None):
++    ran: list[int] = []
++
++    async def tool_fn():
++        ran.append(1)
++        return {"ok": True}
++
++    registry = ToolRegistry()
++    registry.register(ToolDefinition("t", "test tool", NoArgs, PermissionLevel.AUTO, tool_fn))
++    audit = audit or FakeAudit()
++    approvals = approvals or FakeApprovals()
++    executor = ToolExecutor(registry, FakePolicy(decision), approvals, audit)
++    return executor, ran, audit, approvals
++
++
++async def test_auto_tool_executes_and_is_audited():
++    executor, ran, audit, _ = make()
++    result = await executor.execute(ToolCall(name="t"), "s")
++    assert (result.status, result.result, ran) == ("success", {"ok": True}, [1])
++    assert audit.events == ["tool_executed"]
++
++
++async def test_unknown_tool_is_denied():
++    executor, ran, audit, _ = make()
++    result = await executor.execute(ToolCall(name="run_command", arguments={"cmd": "dir"}), "s")
++    assert result.status == "denied" and ran == []
++    assert audit.events == ["tool_denied"]
++
++
++async def test_deny_decision_blocks_execution():
++    executor, ran, _, _ = make(decision=PermissionLevel.DENY)
++    assert (await executor.execute(ToolCall(name="t"), "s")).status == "denied"
++    assert ran == []
++
++
++async def test_confirm_without_approval_blocks_execution():
++    executor, ran, _, approvals = make(decision=PermissionLevel.CONFIRM)
++    assert (await executor.execute(ToolCall(name="t"), "s")).status == "denied"
++    assert (approvals.calls, ran) == (1, [])
++
++
++async def test_confirm_with_approval_executes():
++    executor, ran, _, _ = make(decision=PermissionLevel.CONFIRM, approvals=FakeApprovals(True))
++    assert (await executor.execute(ToolCall(name="t"), "s")).status == "success"
++    assert ran == [1]
++
++
++def test_tool_call_envelope_rejects_unknown_fields():
++    with pytest.raises(ValueError):
++        ToolCall(name="t", arguments={}, permission="auto")
++
++
++@pytest.mark.xfail(strict=True, reason="M3: executor must treat unknown policy values as DENY")
++@pytest.mark.parametrize("decision", ["allow", None, "AUTO "])
++async def test_unknown_policy_decision_must_fail_closed(decision):
++    executor, ran, _, _ = make(decision=decision)
++    result = await executor.execute(ToolCall(name="t"), "s")
++    assert result.status == "denied" and ran == []
++
++
++@pytest.mark.xfail(strict=True, reason="M3: tool argument models must forbid extra fields")
++async def test_extra_arguments_must_be_rejected():
++    executor, ran, _, _ = make()
++    result = await executor.execute(ToolCall(name="t", arguments={"executable_path": "x.exe"}), "s")
++    assert result.status == "invalid" and ran == []
++
++
++@pytest.mark.xfail(strict=True, reason="M3: audit must be written before execution; fail closed")
++async def test_audit_outage_must_prevent_execution():
++    executor, ran, _, _ = make(audit=FakeAudit(fail=True))
++    try:
++        result = await executor.execute(ToolCall(name="t"), "s")
++        assert result.status == "denied"
++    finally:
++        assert ran == []
+diff --git a/backend/tests/test_file_paths.py b/backend/tests/test_file_paths.py
+index 664c903..7f2136e 100644
+--- a/backend/tests/test_file_paths.py
++++ b/backend/tests/test_file_paths.py
+@@ -1,9 +1,59 @@
++import os
++
+ import pytest
++
+ from app.tools.file_tools import resolve_under_root
+ 
++
+ def test_child_path_allowed(tmp_path):
+-    assert resolve_under_root(tmp_path.resolve(), "sub/file.txt") == (tmp_path/"sub/file.txt").resolve()
++    root = tmp_path.resolve()
++    assert resolve_under_root(root, "sub/file.txt") == (tmp_path / "sub/file.txt").resolve()
++
++
++def test_root_itself_allowed(tmp_path):
++    root = tmp_path.resolve()
++    assert resolve_under_root(root, ".") == root
++
+ 
+ def test_parent_traversal_rejected(tmp_path):
+     with pytest.raises(PermissionError):
+         resolve_under_root(tmp_path.resolve(), "../outside.txt")
++
++
++def test_nested_traversal_that_returns_inside_is_allowed(tmp_path):
++    root = tmp_path.resolve()
++    assert resolve_under_root(root, "a/../b.txt") == (root / "b.txt")
++
++
++def test_absolute_path_outside_root_rejected(tmp_path):
++    root = (tmp_path / "root").resolve()
++    root.mkdir()
++    outside = str((tmp_path / "other.txt").resolve())
++    with pytest.raises(PermissionError):
++        resolve_under_root(root, outside)
++
++
++def test_sibling_with_common_prefix_rejected(tmp_path):
++    root = (tmp_path / "docs").resolve()
++    (tmp_path / "docs-secret").mkdir()
++    with pytest.raises(PermissionError):
++        resolve_under_root(root, "../docs-secret/x.txt")
++
++
++def test_symlink_escaping_root_rejected(tmp_path):
++    root = (tmp_path / "root").resolve()
++    root.mkdir()
++    secret = tmp_path / "secret.txt"
++    secret.write_text("x")
++    try:
++        os.symlink(secret, root / "link")
++    except (OSError, NotImplementedError):
++        pytest.skip("symlinks unavailable (on Windows enable Developer Mode or run elevated)")
++    with pytest.raises(PermissionError):
++        resolve_under_root(root, "link")
++
++
++def test_null_byte_fails_closed(tmp_path):
++    # Today this raises ValueError rather than PermissionError. Either way nothing is returned.
++    with pytest.raises((PermissionError, ValueError)):
++        resolve_under_root(tmp_path.resolve(), "a\x00b")
+diff --git a/backend/tests/test_models_and_events.py b/backend/tests/test_models_and_events.py
+new file mode 100644
+index 0000000..3982188
+--- /dev/null
++++ b/backend/tests/test_models_and_events.py
+@@ -0,0 +1,48 @@
++import asyncio
++
++import pytest
++from pydantic import ValidationError
++
++from app.api.event_bus import EventBus
++from app.models.events import BackendEvent, ChatRequest, EventType
++
++
++@pytest.mark.parametrize("text", ["", "x" * 20001])
++def test_chat_request_rejects_bad_length(text):
++    with pytest.raises(ValidationError):
++        ChatRequest(text=text)
++
++
++def test_chat_request_accepts_boundaries():
++    assert ChatRequest(text="x").conversation_id is None
++    assert len(ChatRequest(text="x" * 20000).text) == 20000
++
++
++def test_event_has_unique_id_and_utc_timestamp():
++    a, b = (BackendEvent(type=EventType.ERROR) for _ in range(2))
++    assert a.event_id != b.event_id
++    assert a.timestamp.utcoffset().total_seconds() == 0
++
++
++class _FakeSocket:
++    def __init__(self, fail=False):
++        self.fail, self.sent = fail, []
++
++    async def send_json(self, data):
++        if self.fail:
++            raise RuntimeError("closed")
++        self.sent.append(data)
++
++
++def test_event_bus_delivers_and_drops_dead_clients():
++    async def scenario():
++        bus = EventBus()
++        good, dead = _FakeSocket(), _FakeSocket(fail=True)
++        await bus.connect(good)
++        await bus.connect(dead)
++        await bus.publish(BackendEvent(type=EventType.STATE_CHANGED, payload={"state": "IDLE"}))
++        return bus, good
++
++    bus, good = asyncio.run(scenario())
++    assert good.sent[0]["type"] == "state_changed"
++    assert len(bus.clients) == 1
+diff --git a/backend/tests/test_registry.py b/backend/tests/test_registry.py
+index dc9904a..d857cee 100644
+--- a/backend/tests/test_registry.py
++++ b/backend/tests/test_registry.py
+@@ -1,20 +1,25 @@
+ import pytest
+ from pydantic import BaseModel
+-from app.tools.registry import ToolDefinition, ToolRegistry
++
+ from app.models.tools import PermissionLevel
++from app.tools.registry import ToolDefinition, ToolRegistry
++
+ 
+ class Args(BaseModel):
+     value: int
+ 
++
+ async def sample(value: int):
+     return {"value": value}
+ 
++
+ def test_register_and_lookup():
+     registry = ToolRegistry()
+     tool = ToolDefinition("sample", "test", Args, PermissionLevel.AUTO, sample)
+     registry.register(tool)
+     assert registry.get("sample") is tool
+ 
++
+ def test_duplicate_registration_rejected():
+     registry = ToolRegistry()
+     tool = ToolDefinition("sample", "test", Args, PermissionLevel.AUTO, sample)
+diff --git a/frontend/package.json b/frontend/package.json
+index 826a1dd..292e233 100644
+--- a/frontend/package.json
++++ b/frontend/package.json
+@@ -3,22 +3,26 @@
+   "private": true,
+   "version": "0.1.0",
+   "type": "module",
++  "engines": {
++    "node": "^20.19.0 || >=22.12.0"
++  },
+   "scripts": {
+     "dev": "vite --host 127.0.0.1",
+     "build": "tsc && vite build",
++    "typecheck": "tsc --noEmit",
+     "tauri": "tauri"
+   },
+   "dependencies": {
+-    "@vitejs/plugin-react": "latest",
+-    "lucide-react": "latest",
+-    "react": "latest",
+-    "react-dom": "latest"
++    "lucide-react": "1.94.0",
++    "react": "19.3.1",
++    "react-dom": "19.3.1"
+   },
+   "devDependencies": {
+-    "@tauri-apps/cli": "latest",
+-    "@types/react": "latest",
+-    "@types/react-dom": "latest",
+-    "typescript": "latest",
+-    "vite": "latest"
++    "@tauri-apps/cli": "2.13.1",
++    "@types/react": "19.3.4",
++    "@types/react-dom": "19.3.0",
++    "@vitejs/plugin-react": "6.3.1",
++    "typescript": "7.1.2",
++    "vite": "8.4.4"
+   }
+-}
+\ No newline at end of file
++}
+diff --git a/frontend/src/vite-env.d.ts b/frontend/src/vite-env.d.ts
+new file mode 100644
+index 0000000..11f02fe
+--- /dev/null
++++ b/frontend/src/vite-env.d.ts
+@@ -0,0 +1 @@
++/// <reference types="vite/client" />
+diff --git a/scripts/dev-backend.ps1 b/scripts/dev-backend.ps1
+index 2d6c4c3..b4b12b5 100644
+--- a/scripts/dev-backend.ps1
++++ b/scripts/dev-backend.ps1
+@@ -1,5 +1,7 @@
++$ErrorActionPreference = "Stop"
+ Set-Location "$PSScriptRoot/../backend"
+ if (!(Test-Path ".venv")) { python -m venv .venv }
+ . .venv/Scripts/Activate.ps1
+-pip install -e ".[dev]"
++pip install -e ".[dev]" -c constraints.txt
++if (!(Test-Path ".env")) { Copy-Item ".env.example" ".env" }
+ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+diff --git a/scripts/dev-frontend.ps1 b/scripts/dev-frontend.ps1
+new file mode 100644
+index 0000000..9a0729e
+--- /dev/null
++++ b/scripts/dev-frontend.ps1
+@@ -0,0 +1,4 @@
++$ErrorActionPreference = "Stop"
++Set-Location "$PSScriptRoot/../frontend"
++if (!(Test-Path "node_modules")) { npm ci }
++npm run dev
