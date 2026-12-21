@@ -9,11 +9,13 @@ from pydantic import BaseModel
 
 from app.brain.errors import (
     LLMError,
+    LLMRepetitionError,
     LLMResponseError,
     LLMTimeoutError,
     LLMUnavailableError,
     ModelNotInstalledError,
 )
+from app.config import Settings
 
 logger = logging.getLogger("jarvis.llm")
 
@@ -81,6 +83,7 @@ class OllamaClient:
         num_ctx: int = 4096,
         keep_alive: str = "10m",
         timeout_seconds: float = 120,
+        options: dict[str, float | int] | None = None,
         client: httpx.AsyncClient | None = None,
     ):
         self.base_url = base_url.rstrip("/")
@@ -88,10 +91,32 @@ class OllamaClient:
         self.think = think
         self.num_ctx = num_ctx
         self.keep_alive = keep_alive
+        self.options = dict(options or {})  # sampling overrides; empty = the model's own defaults
         # `read` is the max silence between two chunks, not the total answer time.
         self.timeout = httpx.Timeout(timeout_seconds, connect=3.0)
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient()
+
+    @classmethod
+    def from_settings(
+        cls, settings: Settings, model: str | None = None, client: httpx.AsyncClient | None = None
+    ) -> "OllamaClient":
+        sampling = {
+            "temperature": settings.ollama_temperature,
+            "top_p": settings.ollama_top_p,
+            "top_k": settings.ollama_top_k,
+            "repeat_penalty": settings.ollama_repeat_penalty,
+        }
+        return cls(
+            settings.ollama_base_url,
+            model or settings.ollama_model,
+            think=settings.think_value(),
+            num_ctx=settings.ollama_num_ctx,
+            keep_alive=settings.ollama_keep_alive,
+            timeout_seconds=settings.ollama_timeout_seconds,
+            options={k: v for k, v in sampling.items() if v is not None},
+            client=client,
+        )
 
     # ---- discovery -------------------------------------------------------------------------
     async def installed_models(self) -> list[str]:
@@ -129,7 +154,7 @@ class OllamaClient:
             "model": self.model,
             "messages": messages,
             "stream": True,
-            "options": {"num_ctx": self.num_ctx},
+            "options": {"num_ctx": self.num_ctx, **self.options},
         }
         if self.keep_alive:
             payload["keep_alive"] = self.keep_alive
@@ -225,6 +250,10 @@ class OllamaClient:
         if status == 404 or ("model" in lowered and "not found" in lowered):
             return ModelNotInstalledError(
                 f"Model '{self.model}' is not installed. Run: ollama pull {self.model}"
+            )
+        if "token repeat limit" in lowered:
+            return LLMRepetitionError(
+                "The model got stuck repeating itself. Send the message again or rephrase it."
             )
         hint = " Try JARVIS_OLLAMA_THINK=default." if "think" in lowered else ""
         logger.warning("Ollama error status=%s text=%s", status, text)

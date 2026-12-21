@@ -186,3 +186,17 @@ async def test_client_disconnect_cancels_generation_and_frees_the_conversation()
     conversation = orchestrator.contexts.items["c"]
     assert conversation.messages == [] and not conversation.lock.locked()
     assert orchestrator._active == {} and events.states()[-1] == "IDLE"
+
+
+async def test_repetition_loop_is_a_clean_502_and_the_turn_is_rolled_back():
+    body = ndjson(
+        {"message": {"content": "ha"}, "done": False},
+        {"error": "prediction aborted, token repeat limit reached"},
+    )
+    app, events = make_app(lambda r: httpx.Response(200, content=body))
+    async with client_for(app) as client:
+        response = await client.post("/api/chat", json={"text": "Szia", "conversation_id": "loop"})
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "llm_repetition"
+    assert app.state.services.orchestrator.contexts.items["loop"].messages == []
+    assert events.states() == ["THINKING", "ERROR", "IDLE"]

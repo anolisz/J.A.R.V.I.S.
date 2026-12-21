@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from app.brain.errors import (
+    LLMRepetitionError,
     LLMResponseError,
     LLMTimeoutError,
     LLMUnavailableError,
@@ -187,3 +188,41 @@ async def test_running_models_tolerates_failure():
         raise httpx.ConnectError("refused")
 
     assert await ollama_client(down).running_models() == []
+
+
+async def test_repetition_abort_gets_its_own_error():
+    resp = httpx.Response(500, json={"error": "prediction aborted, token repeat limit reached"})
+    with pytest.raises(LLMRepetitionError, match="stuck repeating"):
+        await _collect(ollama_client(lambda r: resp))
+
+
+async def test_repetition_abort_in_the_middle_of_a_stream():
+    body = ndjson(
+        {"message": {"content": "ha"}, "done": False},
+        {"error": "prediction aborted, token repeat limit reached"},
+    )
+    with pytest.raises(LLMRepetitionError):
+        await _collect(ollama_client(lambda r: httpx.Response(200, content=body)))
+
+
+async def test_sampling_options_are_sent_next_to_num_ctx():
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, content=ndjson(DONE))
+
+    await _collect(ollama_client(handler, num_ctx=2048, options={"temperature": 0.7, "top_k": 20}))
+    assert seen["options"] == {"num_ctx": 2048, "temperature": 0.7, "top_k": 20}
+
+
+def test_from_settings_includes_only_configured_sampling_values():
+    from app.brain.llm_client import OllamaClient
+    from app.config import Settings
+
+    plain = OllamaClient.from_settings(Settings(_env_file=None))
+    assert plain.options == {} and plain.model == "qwen3:8b" and plain.think is False
+    tuned = OllamaClient.from_settings(
+        Settings(_env_file=None, ollama_temperature=0.5, ollama_top_k=20), model="x:1b"
+    )
+    assert tuned.options == {"temperature": 0.5, "top_k": 20} and tuned.model == "x:1b"

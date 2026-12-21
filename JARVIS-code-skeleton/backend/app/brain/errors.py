@@ -43,3 +43,8 @@ class LLMTimeoutError(LLMError):
 class LLMResponseError(LLMError):
     status_code = 502
     code = "llm_bad_response"
+
+
+class LLMRepetitionError(LLMError):
+    status_code = 502
+    code = "llm_repetition"

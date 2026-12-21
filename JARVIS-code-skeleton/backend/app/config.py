@@ -19,7 +19,9 @@ def _is_loopback(host: str | None) -> bool:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="JARVIS_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="JARVIS_", env_file=".env", extra="ignore", env_ignore_empty=True
+    )
 
     app_name: str = "J.A.R.V.I.S."
     env: str = "development"
@@ -32,6 +34,11 @@ class Settings(BaseSettings):
     ollama_think: str = "false"
     ollama_num_ctx: int = Field(default=4096, ge=512)
     ollama_keep_alive: str = "10m"
+    # Sampling overrides. Unset (empty) means "use the model's own defaults".
+    ollama_temperature: float | None = Field(default=None, ge=0, le=2)
+    ollama_top_p: float | None = Field(default=None, gt=0, le=1)
+    ollama_top_k: int | None = Field(default=None, ge=1)
+    ollama_repeat_penalty: float | None = Field(default=None, ge=0.5, le=2)
     ollama_timeout_seconds: int = Field(default=120, ge=5)
     context_max_messages: int = Field(default=20, ge=2)
     context_max_chars: int = Field(default=6000, ge=500)

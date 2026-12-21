@@ -74,3 +74,34 @@ def test_context_limits_have_sane_minimums():
         Settings(_env_file=None, context_max_chars=10)
     with pytest.raises(ValueError):
         Settings(_env_file=None, ollama_num_ctx=100)
+
+
+def test_sampling_overrides_default_to_unset():
+    settings = Settings(_env_file=None)
+    assert (settings.ollama_temperature, settings.ollama_top_p) == (None, None)
+    assert (settings.ollama_top_k, settings.ollama_repeat_penalty) == (None, None)
+
+
+def test_empty_values_in_env_file_and_environment_mean_unset(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "JARVIS_OLLAMA_TEMPERATURE=\nJARVIS_OLLAMA_TOP_K=\nJARVIS_OLLAMA_MODEL=m:1\n"
+    )
+    monkeypatch.setenv("JARVIS_OLLAMA_TOP_P", "")
+    settings = Settings(_env_file=env_file)
+    assert settings.ollama_temperature is None and settings.ollama_top_k is None
+    assert settings.ollama_top_p is None and settings.ollama_model == "m:1"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"ollama_temperature": 3},
+        {"ollama_top_p": 0},
+        {"ollama_top_k": 0},
+        {"ollama_repeat_penalty": 5},
+    ],
+)
+def test_sampling_ranges_are_validated(bad):
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, **bad)

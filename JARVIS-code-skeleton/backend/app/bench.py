@@ -151,14 +151,7 @@ async def main(argv: list[str]) -> int:
     settings = get_settings()
     results: list[ModelResult] = []
     for name in args.models:
-        client = OllamaClient(
-            settings.ollama_base_url,
-            name,
-            think=settings.think_value(),
-            num_ctx=settings.ollama_num_ctx,
-            keep_alive=settings.ollama_keep_alive,
-            timeout_seconds=settings.ollama_timeout_seconds,
-        )
+        client = OllamaClient.from_settings(settings, name)
         try:
             print(f"Benchmarking {name} ({args.runs} x {len(PROMPTS)} prompts)...", flush=True)
             results.append(await benchmark_model(client, PROMPTS, args.runs))

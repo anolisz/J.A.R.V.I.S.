@@ -17,14 +17,7 @@ class ServiceContainer:
     def __init__(self, settings):
         self.settings = settings
         self.events = EventBus()
-        self.llm = OllamaClient(
-            settings.ollama_base_url,
-            settings.ollama_model,
-            think=settings.think_value(),
-            num_ctx=settings.ollama_num_ctx,
-            keep_alive=settings.ollama_keep_alive,
-            timeout_seconds=settings.ollama_timeout_seconds,
-        )
+        self.llm = OllamaClient.from_settings(settings)
         self.contexts = ContextManager(settings.context_max_messages, settings.context_max_chars)
         self.database = Database(settings.database_path)
         self.approvals = ApprovalBroker(settings.approval_timeout_seconds)

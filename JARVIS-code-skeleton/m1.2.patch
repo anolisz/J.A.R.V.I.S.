@@ -1,0 +1,346 @@
+diff --git a/README.md b/README.md
+index d6d6c7a..bd74db4 100644
+--- a/README.md
++++ b/README.md
+@@ -55,7 +55,17 @@ relative to it. If `Activate.ps1` is blocked: `Set-ExecutionPolicy -Scope Curren
+ 
+ Errors are JSON `{"error":{"code":...,"message":...}}`: `422` bad request, `413`
+ `message_too_long`, `409` `conversation_busy` (one answer at a time per conversation),
+-`503` `llm_unavailable` / `model_not_installed`, `504` `llm_timeout`, `502` `llm_bad_response`.
++`503` `llm_unavailable` / `model_not_installed`, `504` `llm_timeout`, `502` `llm_bad_response` /
++`llm_repetition`.
++
++### Troubleshooting: "token repeat limit reached"
++Ollama aborts a generation when the model emits the same token more than about 30 times in a row
++(a repetition loop). The backend returns `502 llm_repetition` and removes the turn from the history,
++so sending the message again is safe. If it keeps happening: first check whether `ollama run <model>`
++loops on the same prompt too (then it is the model or its sampling, not this backend), then try
++`JARVIS_OLLAMA_TEMPERATURE=0.7`, `JARVIS_OLLAMA_TOP_K=20` and `JARVIS_OLLAMA_REPEAT_PENALTY=1.1`
++(restart the server after editing `.env`). Text streamed before the abort was already sent to
++WebSocket clients, so a UI must discard its partial answer when it receives the `error` event.
+ 
+ ### Choosing a model for 6 GB of GPU memory
+ Do not guess, measure. With Ollama running and models pulled:
+@@ -101,6 +111,10 @@ npm run dev                  # http://127.0.0.1:1420
+ | `JARVIS_OLLAMA_THINK` | `false` | `true`, `false`, `default` (model decides) or a model level such as `low`. `false` gives the fastest answers on hybrid models; thinking-only models ignore it (see Thinking models). |
+ | `JARVIS_OLLAMA_NUM_CTX` | `4096` | Context window in tokens (minimum 512). More context needs more GPU memory. |
+ | `JARVIS_OLLAMA_KEEP_ALIVE` | `10m` | How long Ollama keeps the model loaded after the last request |
++| `JARVIS_OLLAMA_TEMPERATURE` | empty | Sampling override (0-2). Empty uses the model's own default. |
++| `JARVIS_OLLAMA_TOP_P` | empty | Sampling override (above 0, up to 1). Empty = model default. |
++| `JARVIS_OLLAMA_TOP_K` | empty | Sampling override (1 or more). Empty = model default. |
++| `JARVIS_OLLAMA_REPEAT_PENALTY` | empty | Sampling override (0.5-2). Empty = model default. |
+ | `JARVIS_OLLAMA_TIMEOUT_SECONDS` | `120` | Longest silence from Ollama before a request fails (minimum 5) |
+ | `JARVIS_CONTEXT_MAX_MESSAGES` | `20` | Messages remembered per conversation (minimum 2) |
+ | `JARVIS_CONTEXT_MAX_CHARS` | `6000` | Characters of history sent to the model, and the longest message accepted (minimum 500) |
+diff --git a/backend/.env.example b/backend/.env.example
+index 601f0d9..10d32a3 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -14,6 +14,12 @@ JARVIS_OLLAMA_THINK=false
+ JARVIS_OLLAMA_NUM_CTX=4096
+ # How long Ollama keeps the model loaded after the last request.
+ JARVIS_OLLAMA_KEEP_ALIVE=10m
++# Sampling overrides. Empty = the model's own defaults. Try these if answers loop or ramble
++# ("token repeat limit reached"): lower temperature, top_k 20, repeat_penalty 1.1.
++JARVIS_OLLAMA_TEMPERATURE=
++JARVIS_OLLAMA_TOP_P=
++JARVIS_OLLAMA_TOP_K=
++JARVIS_OLLAMA_REPEAT_PENALTY=
+ # Max seconds of silence from Ollama before a request fails (first request loads the model).
+ JARVIS_OLLAMA_TIMEOUT_SECONDS=120
+ # Messages remembered per conversation, and characters of history sent to the model.
+diff --git a/backend/app/bench.py b/backend/app/bench.py
+index 608e092..2d7bfbf 100644
+--- a/backend/app/bench.py
++++ b/backend/app/bench.py
+@@ -151,14 +151,7 @@ async def main(argv: list[str]) -> int:
+     settings = get_settings()
+     results: list[ModelResult] = []
+     for name in args.models:
+-        client = OllamaClient(
+-            settings.ollama_base_url,
+-            name,
+-            think=settings.think_value(),
+-            num_ctx=settings.ollama_num_ctx,
+-            keep_alive=settings.ollama_keep_alive,
+-            timeout_seconds=settings.ollama_timeout_seconds,
+-        )
++        client = OllamaClient.from_settings(settings, name)
+         try:
+             print(f"Benchmarking {name} ({args.runs} x {len(PROMPTS)} prompts)...", flush=True)
+             results.append(await benchmark_model(client, PROMPTS, args.runs))
+diff --git a/backend/app/brain/errors.py b/backend/app/brain/errors.py
+index c72544f..8d3dfa8 100644
+--- a/backend/app/brain/errors.py
++++ b/backend/app/brain/errors.py
+@@ -43,3 +43,8 @@ class LLMTimeoutError(LLMError):
+ class LLMResponseError(LLMError):
+     status_code = 502
+     code = "llm_bad_response"
++
++
++class LLMRepetitionError(LLMError):
++    status_code = 502
++    code = "llm_repetition"
+diff --git a/backend/app/brain/llm_client.py b/backend/app/brain/llm_client.py
+index 71f4581..e6039e9 100644
+--- a/backend/app/brain/llm_client.py
++++ b/backend/app/brain/llm_client.py
+@@ -9,11 +9,13 @@ from pydantic import BaseModel
+ 
+ from app.brain.errors import (
+     LLMError,
++    LLMRepetitionError,
+     LLMResponseError,
+     LLMTimeoutError,
+     LLMUnavailableError,
+     ModelNotInstalledError,
+ )
++from app.config import Settings
+ 
+ logger = logging.getLogger("jarvis.llm")
+ 
+@@ -81,6 +83,7 @@ class OllamaClient:
+         num_ctx: int = 4096,
+         keep_alive: str = "10m",
+         timeout_seconds: float = 120,
++        options: dict[str, float | int] | None = None,
+         client: httpx.AsyncClient | None = None,
+     ):
+         self.base_url = base_url.rstrip("/")
+@@ -88,11 +91,33 @@ class OllamaClient:
+         self.think = think
+         self.num_ctx = num_ctx
+         self.keep_alive = keep_alive
++        self.options = dict(options or {})  # sampling overrides; empty = the model's own defaults
+         # `read` is the max silence between two chunks, not the total answer time.
+         self.timeout = httpx.Timeout(timeout_seconds, connect=3.0)
+         self._owns_client = client is None
+         self.client = client or httpx.AsyncClient()
+ 
++    @classmethod
++    def from_settings(
++        cls, settings: Settings, model: str | None = None, client: httpx.AsyncClient | None = None
++    ) -> "OllamaClient":
++        sampling = {
++            "temperature": settings.ollama_temperature,
++            "top_p": settings.ollama_top_p,
++            "top_k": settings.ollama_top_k,
++            "repeat_penalty": settings.ollama_repeat_penalty,
++        }
++        return cls(
++            settings.ollama_base_url,
++            model or settings.ollama_model,
++            think=settings.think_value(),
++            num_ctx=settings.ollama_num_ctx,
++            keep_alive=settings.ollama_keep_alive,
++            timeout_seconds=settings.ollama_timeout_seconds,
++            options={k: v for k, v in sampling.items() if v is not None},
++            client=client,
++        )
++
+     # ---- discovery -------------------------------------------------------------------------
+     async def installed_models(self) -> list[str]:
+         data = await self._get_json("/api/tags")
+@@ -129,7 +154,7 @@ class OllamaClient:
+             "model": self.model,
+             "messages": messages,
+             "stream": True,
+-            "options": {"num_ctx": self.num_ctx},
++            "options": {"num_ctx": self.num_ctx, **self.options},
+         }
+         if self.keep_alive:
+             payload["keep_alive"] = self.keep_alive
+@@ -226,6 +251,10 @@ class OllamaClient:
+             return ModelNotInstalledError(
+                 f"Model '{self.model}' is not installed. Run: ollama pull {self.model}"
+             )
++        if "token repeat limit" in lowered:
++            return LLMRepetitionError(
++                "The model got stuck repeating itself. Send the message again or rephrase it."
++            )
+         hint = " Try JARVIS_OLLAMA_THINK=default." if "think" in lowered else ""
+         logger.warning("Ollama error status=%s text=%s", status, text)
+         return LLMResponseError(f"Ollama returned an error: {text}{hint}")
+diff --git a/backend/app/cli.py b/backend/app/cli.py
+index 4ae0f77..3b24bdc 100644
+--- a/backend/app/cli.py
++++ b/backend/app/cli.py
+@@ -71,14 +71,7 @@ async def main() -> int:
+         sys.stdout.flush()
+ 
+     settings = get_settings()
+-    llm = OllamaClient(
+-        settings.ollama_base_url,
+-        settings.ollama_model,
+-        think=settings.think_value(),
+-        num_ctx=settings.ollama_num_ctx,
+-        keep_alive=settings.ollama_keep_alive,
+-        timeout_seconds=settings.ollama_timeout_seconds,
+-    )
++    llm = OllamaClient.from_settings(settings)
+     try:
+         health = await llm.health()
+         if health.status != "available":
+diff --git a/backend/app/config.py b/backend/app/config.py
+index c358df4..cad634f 100644
+--- a/backend/app/config.py
++++ b/backend/app/config.py
+@@ -19,7 +19,9 @@ def _is_loopback(host: str | None) -> bool:
+ 
+ 
+ class Settings(BaseSettings):
+-    model_config = SettingsConfigDict(env_prefix="JARVIS_", env_file=".env", extra="ignore")
++    model_config = SettingsConfigDict(
++        env_prefix="JARVIS_", env_file=".env", extra="ignore", env_ignore_empty=True
++    )
+ 
+     app_name: str = "J.A.R.V.I.S."
+     env: str = "development"
+@@ -32,6 +34,11 @@ class Settings(BaseSettings):
+     ollama_think: str = "false"
+     ollama_num_ctx: int = Field(default=4096, ge=512)
+     ollama_keep_alive: str = "10m"
++    # Sampling overrides. Unset (empty) means "use the model's own defaults".
++    ollama_temperature: float | None = Field(default=None, ge=0, le=2)
++    ollama_top_p: float | None = Field(default=None, gt=0, le=1)
++    ollama_top_k: int | None = Field(default=None, ge=1)
++    ollama_repeat_penalty: float | None = Field(default=None, ge=0.5, le=2)
+     ollama_timeout_seconds: int = Field(default=120, ge=5)
+     context_max_messages: int = Field(default=20, ge=2)
+     context_max_chars: int = Field(default=6000, ge=500)
+diff --git a/backend/app/services/container.py b/backend/app/services/container.py
+index 0eec96b..902802c 100644
+--- a/backend/app/services/container.py
++++ b/backend/app/services/container.py
+@@ -17,14 +17,7 @@ class ServiceContainer:
+     def __init__(self, settings):
+         self.settings = settings
+         self.events = EventBus()
+-        self.llm = OllamaClient(
+-            settings.ollama_base_url,
+-            settings.ollama_model,
+-            think=settings.think_value(),
+-            num_ctx=settings.ollama_num_ctx,
+-            keep_alive=settings.ollama_keep_alive,
+-            timeout_seconds=settings.ollama_timeout_seconds,
+-        )
++        self.llm = OllamaClient.from_settings(settings)
+         self.contexts = ContextManager(settings.context_max_messages, settings.context_max_chars)
+         self.database = Database(settings.database_path)
+         self.approvals = ApprovalBroker(settings.approval_timeout_seconds)
+diff --git a/backend/tests/test_api_chat.py b/backend/tests/test_api_chat.py
+index b61fdd2..84f74c7 100644
+--- a/backend/tests/test_api_chat.py
++++ b/backend/tests/test_api_chat.py
+@@ -186,3 +186,17 @@ async def test_client_disconnect_cancels_generation_and_frees_the_conversation()
+     conversation = orchestrator.contexts.items["c"]
+     assert conversation.messages == [] and not conversation.lock.locked()
+     assert orchestrator._active == {} and events.states()[-1] == "IDLE"
++
++
++async def test_repetition_loop_is_a_clean_502_and_the_turn_is_rolled_back():
++    body = ndjson(
++        {"message": {"content": "ha"}, "done": False},
++        {"error": "prediction aborted, token repeat limit reached"},
++    )
++    app, events = make_app(lambda r: httpx.Response(200, content=body))
++    async with client_for(app) as client:
++        response = await client.post("/api/chat", json={"text": "Szia", "conversation_id": "loop"})
++    assert response.status_code == 502
++    assert response.json()["error"]["code"] == "llm_repetition"
++    assert app.state.services.orchestrator.contexts.items["loop"].messages == []
++    assert events.states() == ["THINKING", "ERROR", "IDLE"]
+diff --git a/backend/tests/test_config.py b/backend/tests/test_config.py
+index e6b1ba0..312754e 100644
+--- a/backend/tests/test_config.py
++++ b/backend/tests/test_config.py
+@@ -74,3 +74,34 @@ def test_context_limits_have_sane_minimums():
+         Settings(_env_file=None, context_max_chars=10)
+     with pytest.raises(ValueError):
+         Settings(_env_file=None, ollama_num_ctx=100)
++
++
++def test_sampling_overrides_default_to_unset():
++    settings = Settings(_env_file=None)
++    assert (settings.ollama_temperature, settings.ollama_top_p) == (None, None)
++    assert (settings.ollama_top_k, settings.ollama_repeat_penalty) == (None, None)
++
++
++def test_empty_values_in_env_file_and_environment_mean_unset(tmp_path, monkeypatch):
++    env_file = tmp_path / ".env"
++    env_file.write_text(
++        "JARVIS_OLLAMA_TEMPERATURE=\nJARVIS_OLLAMA_TOP_K=\nJARVIS_OLLAMA_MODEL=m:1\n"
++    )
++    monkeypatch.setenv("JARVIS_OLLAMA_TOP_P", "")
++    settings = Settings(_env_file=env_file)
++    assert settings.ollama_temperature is None and settings.ollama_top_k is None
++    assert settings.ollama_top_p is None and settings.ollama_model == "m:1"
++
++
++@pytest.mark.parametrize(
++    "bad",
++    [
++        {"ollama_temperature": 3},
++        {"ollama_top_p": 0},
++        {"ollama_top_k": 0},
++        {"ollama_repeat_penalty": 5},
++    ],
++)
++def test_sampling_ranges_are_validated(bad):
++    with pytest.raises(ValueError):
++        Settings(_env_file=None, **bad)
+diff --git a/backend/tests/test_llm_client.py b/backend/tests/test_llm_client.py
+index c901a13..dd13603 100644
+--- a/backend/tests/test_llm_client.py
++++ b/backend/tests/test_llm_client.py
+@@ -4,6 +4,7 @@ import httpx
+ import pytest
+ 
+ from app.brain.errors import (
++    LLMRepetitionError,
+     LLMResponseError,
+     LLMTimeoutError,
+     LLMUnavailableError,
+@@ -187,3 +188,41 @@ async def test_running_models_tolerates_failure():
+         raise httpx.ConnectError("refused")
+ 
+     assert await ollama_client(down).running_models() == []
++
++
++async def test_repetition_abort_gets_its_own_error():
++    resp = httpx.Response(500, json={"error": "prediction aborted, token repeat limit reached"})
++    with pytest.raises(LLMRepetitionError, match="stuck repeating"):
++        await _collect(ollama_client(lambda r: resp))
++
++
++async def test_repetition_abort_in_the_middle_of_a_stream():
++    body = ndjson(
++        {"message": {"content": "ha"}, "done": False},
++        {"error": "prediction aborted, token repeat limit reached"},
++    )
++    with pytest.raises(LLMRepetitionError):
++        await _collect(ollama_client(lambda r: httpx.Response(200, content=body)))
++
++
++async def test_sampling_options_are_sent_next_to_num_ctx():
++    seen = {}
++
++    def handler(request):
++        seen.update(json.loads(request.content))
++        return httpx.Response(200, content=ndjson(DONE))
++
++    await _collect(ollama_client(handler, num_ctx=2048, options={"temperature": 0.7, "top_k": 20}))
++    assert seen["options"] == {"num_ctx": 2048, "temperature": 0.7, "top_k": 20}
++
++
++def test_from_settings_includes_only_configured_sampling_values():
++    from app.brain.llm_client import OllamaClient
++    from app.config import Settings
++
++    plain = OllamaClient.from_settings(Settings(_env_file=None))
++    assert plain.options == {} and plain.model == "qwen3:8b" and plain.think is False
++    tuned = OllamaClient.from_settings(
++        Settings(_env_file=None, ollama_temperature=0.5, ollama_top_k=20), model="x:1b"
++    )
++    assert tuned.options == {"temperature": 0.5, "top_k": 20} and tuned.model == "x:1b"

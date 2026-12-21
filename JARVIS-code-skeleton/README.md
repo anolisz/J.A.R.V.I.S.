@@ -55,7 +55,17 @@ relative to it. If `Activate.ps1` is blocked: `Set-ExecutionPolicy -Scope Curren
 
 Errors are JSON `{"error":{"code":...,"message":...}}`: `422` bad request, `413`
 `message_too_long`, `409` `conversation_busy` (one answer at a time per conversation),
-`503` `llm_unavailable` / `model_not_installed`, `504` `llm_timeout`, `502` `llm_bad_response`.
+`503` `llm_unavailable` / `model_not_installed`, `504` `llm_timeout`, `502` `llm_bad_response` /
+`llm_repetition`.
+
+### Troubleshooting: "token repeat limit reached"
+Ollama aborts a generation when the model emits the same token more than about 30 times in a row
+(a repetition loop). The backend returns `502 llm_repetition` and removes the turn from the history,
+so sending the message again is safe. If it keeps happening: first check whether `ollama run <model>`
+loops on the same prompt too (then it is the model or its sampling, not this backend), then try
+`JARVIS_OLLAMA_TEMPERATURE=0.7`, `JARVIS_OLLAMA_TOP_K=20` and `JARVIS_OLLAMA_REPEAT_PENALTY=1.1`
+(restart the server after editing `.env`). Text streamed before the abort was already sent to
+WebSocket clients, so a UI must discard its partial answer when it receives the `error` event.
 
 ### Choosing a model for 6 GB of GPU memory
 Do not guess, measure. With Ollama running and models pulled:
@@ -101,6 +111,10 @@ npm run dev                  # http://127.0.0.1:1420
 | `JARVIS_OLLAMA_THINK` | `false` | `true`, `false`, `default` (model decides) or a model level such as `low`. `false` gives the fastest answers on hybrid models; thinking-only models ignore it (see Thinking models). |
 | `JARVIS_OLLAMA_NUM_CTX` | `4096` | Context window in tokens (minimum 512). More context needs more GPU memory. |
 | `JARVIS_OLLAMA_KEEP_ALIVE` | `10m` | How long Ollama keeps the model loaded after the last request |
+| `JARVIS_OLLAMA_TEMPERATURE` | empty | Sampling override (0-2). Empty uses the model's own default. |
+| `JARVIS_OLLAMA_TOP_P` | empty | Sampling override (above 0, up to 1). Empty = model default. |
+| `JARVIS_OLLAMA_TOP_K` | empty | Sampling override (1 or more). Empty = model default. |
+| `JARVIS_OLLAMA_REPEAT_PENALTY` | empty | Sampling override (0.5-2). Empty = model default. |
 | `JARVIS_OLLAMA_TIMEOUT_SECONDS` | `120` | Longest silence from Ollama before a request fails (minimum 5) |
 | `JARVIS_CONTEXT_MAX_MESSAGES` | `20` | Messages remembered per conversation (minimum 2) |
 | `JARVIS_CONTEXT_MAX_CHARS` | `6000` | Characters of history sent to the model, and the longest message accepted (minimum 500) |
