@@ -7,7 +7,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-def _is_loopback(host: str | None) -> bool:
+def is_loopback_host(host: str | None) -> bool:
     if not host:
         return False
     if host == "localhost":
@@ -18,19 +18,27 @@ def _is_loopback(host: str | None) -> bool:
         return False
 
 
+# Anchored to this file so the same .env and data folder are used no matter where the server
+# is started from (a relative path would silently pick up a different folder's files).
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+ENV_FILE = BACKEND_DIR / ".env"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="JARVIS_", env_file=".env", extra="ignore", env_ignore_empty=True
+        env_prefix="JARVIS_", env_file=ENV_FILE, extra="ignore", env_ignore_empty=True
     )
 
     app_name: str = "J.A.R.V.I.S."
     env: str = "development"
     host: str = "127.0.0.1"
     port: int = 8000
-    cors_origins: str = "http://localhost:1420,http://127.0.0.1:1420,tauri://localhost"
+    cors_origins: str = (
+        "http://localhost:1420,http://127.0.0.1:1420,tauri://localhost,http://tauri.localhost"
+    )
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_allow_remote: bool = False
-    ollama_model: str = "qwen3:8b"
+    ollama_model: str = "qwen3:4b-instruct-2507-q4_K_M"
     ollama_think: str = "false"
     ollama_num_ctx: int = Field(default=4096, ge=512)
     ollama_keep_alive: str = "10m"
@@ -55,9 +63,15 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
+    def _anchor_database_path(self) -> "Settings":
+        if not self.database_path.is_absolute():
+            self.database_path = BACKEND_DIR / self.database_path
+        return self
+
+    @model_validator(mode="after")
     def _ollama_must_be_local(self) -> "Settings":
         host = urlparse(self.ollama_base_url).hostname
-        if not self.ollama_allow_remote and not _is_loopback(host):
+        if not self.ollama_allow_remote and not is_loopback_host(host):
             raise ValueError(
                 "JARVIS_OLLAMA_BASE_URL points to a non-local host; prompts would leave this "
                 "computer. Set JARVIS_OLLAMA_ALLOW_REMOTE=true to allow it explicitly."

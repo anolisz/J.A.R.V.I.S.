@@ -46,8 +46,10 @@ class Orchestrator:
     ):
         self.llm, self.contexts, self.events, self.clock = llm, contexts, events, clock
         self._active: dict[str, _Turn] = {}
+        self.state = AssistantState.IDLE
 
     async def set_state(self, state: AssistantState) -> None:
+        self.state = state
         await self.events.publish(
             BackendEvent(type=EventType.STATE_CHANGED, payload={"state": state.value})
         )

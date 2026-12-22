@@ -1,8 +1,18 @@
 [package]
 name = "jarvis"
-version = "0.1.0"
+version = "0.2.0"
+description = "J.A.R.V.I.S. desktop shell"
 edition = "2021"
+
+[lib]
+# main.rs calls `jarvis_lib::run()`, so the library must be named jarvis_lib (a package called
+# "jarvis" would otherwise expose a crate called "jarvis"). cdylib/staticlib are what Tauri's
+# mobile targets need; rlib is what the desktop binary links against.
+name = "jarvis_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
 [dependencies]
 tauri = { version = "2", features = [] }

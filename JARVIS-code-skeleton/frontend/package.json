@@ -1,7 +1,7 @@
 {
   "name": "jarvis-frontend",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
@@ -10,7 +10,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc && vite build",
     "typecheck": "tsc --noEmit",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "vitest run"
   },
   "dependencies": {
     "lucide-react": "1.94.0",
@@ -22,7 +23,9 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
+    "jsdom": "28.1.0",
     "typescript": "7.1.2",
-    "vite": "8.4.4"
+    "vite": "8.4.4",
+    "vitest": "4.1.12"
   }
 }

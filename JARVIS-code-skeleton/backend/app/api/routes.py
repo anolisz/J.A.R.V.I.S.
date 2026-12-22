@@ -36,11 +36,13 @@ async def run_unless_disconnected(coro: Coroutine[Any, Any, Any], request: Reque
 
 @router.get("/health")
 async def health(request: Request):
-    llm = await request.app.state.services.llm.health()
+    services = request.app.state.services
+    llm = await services.llm.health()
     body = {
         "status": "ok",
         "llm": llm.status,
         "model": {"name": llm.model, "installed": llm.model_installed},
+        "limits": {"max_message_chars": services.orchestrator.contexts.max_chars},
     }
     if llm.detail:
         body["detail"] = llm.detail

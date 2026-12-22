@@ -116,6 +116,7 @@ async def test_health_reports_three_states():
         "status": "ok",
         "llm": "available",
         "model": {"name": "qwen3:8b", "installed": True},
+        "limits": {"max_message_chars": 6000},
     }
 
     app, _ = make_app(lambda r: httpx.Response(200, json={"models": []}))

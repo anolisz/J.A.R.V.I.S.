@@ -105,3 +105,24 @@ def test_empty_values_in_env_file_and_environment_mean_unset(tmp_path, monkeypat
 def test_sampling_ranges_are_validated(bad):
     with pytest.raises(ValueError):
         Settings(_env_file=None, **bad)
+
+
+def test_default_model_is_the_benchmarked_instruct_edition():
+    assert Settings(_env_file=None).ollama_model == "qwen3:4b-instruct-2507-q4_K_M"
+
+
+def test_env_file_and_database_are_anchored_to_the_backend_folder(tmp_path, monkeypatch):
+    from app.config import BACKEND_DIR, ENV_FILE
+
+    monkeypatch.chdir(tmp_path)  # starting the server from somewhere else must not matter
+    assert ENV_FILE == BACKEND_DIR / ".env" and (BACKEND_DIR / "app").is_dir()
+    assert Settings(_env_file=None).database_path == BACKEND_DIR / "data" / "jarvis.sqlite3"
+
+
+def test_absolute_database_path_is_kept(tmp_path):
+    target = tmp_path / "x.sqlite3"
+    assert Settings(_env_file=None, database_path=target).database_path == target
+
+
+def test_windows_webview_origin_is_allowed_by_default():
+    assert "http://tauri.localhost" in Settings(_env_file=None).cors_origin_list()

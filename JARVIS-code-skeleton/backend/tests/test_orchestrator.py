@@ -175,3 +175,14 @@ async def test_answer_that_is_only_reasoning_counts_as_empty():
     with pytest.raises(LLMResponseError, match="empty"):
         await orch.chat(ChatRequest(text="Helló", conversation_id="c"))
     assert contexts.items["c"].messages == []
+
+
+async def test_orchestrator_tracks_its_current_state():
+    orch, _, _, events = make("ok")
+    assert orch.state.value == "IDLE"
+    await orch.chat(ChatRequest(text="Helló", conversation_id="c"))
+    assert orch.state.value == "IDLE" and events.states() == ["THINKING", "IDLE"]
+    failing, _, _, _ = make(LLMUnavailableError("down"))
+    with pytest.raises(LLMUnavailableError):
+        await failing.chat(ChatRequest(text="Helló", conversation_id="c"))
+    assert failing.state.value == "IDLE"

@@ -221,7 +221,11 @@ def test_from_settings_includes_only_configured_sampling_values():
     from app.config import Settings
 
     plain = OllamaClient.from_settings(Settings(_env_file=None))
-    assert plain.options == {} and plain.model == "qwen3:8b" and plain.think is False
+    assert (
+        plain.options == {}
+        and plain.model == "qwen3:4b-instruct-2507-q4_K_M"
+        and plain.think is False
+    )
     tuned = OllamaClient.from_settings(
         Settings(_env_file=None, ollama_temperature=0.5, ollama_top_k=20), model="x:1b"
     )
