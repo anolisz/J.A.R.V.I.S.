@@ -2,7 +2,7 @@
 
 A modular starter repository for a local-first, Hungarian-speaking desktop assistant. It is a
 scaffold, not a finished assistant: search for `TODO(JARVIS)`. Work is split into milestones
-(see [docs/ROADMAP.md](docs/ROADMAP.md)); **current state: M0 (reproducible baseline)**.
+(see [docs/ROADMAP.md](docs/ROADMAP.md)); **current state: M2 (reproducible baseline)**.
 
 ## Stack
 - Python 3.11+ (tested on 3.12), FastAPI, asyncio, Pydantic, SQLite
